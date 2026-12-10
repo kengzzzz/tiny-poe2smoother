@@ -287,11 +287,6 @@ const ATMOSPHERE_OPTIONS: &[PatchOption] = &[
         "Ambient effects",
         "Embers, souls, and other effects a zone keeps spawning.",
     ),
-    on(
-        "bloom",
-        "Bloom",
-        "Glow that bright pixels bleed onto their surroundings.",
-    ),
 ];
 
 const LIGHT_OPTIONS: &[PatchOption] = &[
@@ -328,6 +323,11 @@ const POST_PROCESS_OPTIONS: &[PatchOption] = &[
         "desaturation",
         "Desaturation",
         "The screen washing out when chilled or on low life.",
+    ),
+    on(
+        "bloom",
+        "Bloom",
+        "Glow that bright pixels bleed onto their surroundings.",
     ),
 ];
 
@@ -403,7 +403,7 @@ pub fn all_profiles() -> &'static [ProfileInfo] {
             disabled_options: &[
                 (PatchId::Atmosphere, "area"),
                 (PatchId::Atmosphere, "effect_spawner"),
-                (PatchId::Atmosphere, "bloom"),
+                (PatchId::PostProcess, "bloom"),
             ],
         },
         ProfileInfo {
@@ -457,8 +457,19 @@ pub fn parse_patch(name: &str) -> Option<PatchId> {
         .map(|patch| patch.id)
 }
 
-/// Also migrates the removed fog, rain, clouds, and env-particles patches.
-pub fn parse_saved_patches(names: &[String], options: &mut PatchOptions) -> HashSet<PatchId> {
+/// Settings saved before version 1 kept Bloom under Atmosphere.
+pub const SAVED_SETTINGS_VERSION: u32 = 1;
+
+/// Also migrates the removed fog, rain, clouds, and env-particles patches, and the moved Bloom option.
+pub fn parse_saved_patches(
+    names: &[String],
+    options: &mut PatchOptions,
+    version: u32,
+) -> HashSet<PatchId> {
+    let saved_bloom = options.0.remove("atmosphere.bloom");
+    if let Some(enabled) = saved_bloom {
+        options.set(PatchId::PostProcess, "bloom", enabled);
+    }
     let mut selected = HashSet::new();
     let mut legacy_layers = BTreeSet::new();
     let mut legacy_all_layers = false;
@@ -471,11 +482,32 @@ pub fn parse_saved_patches(names: &[String], options: &mut PatchOptions) -> Hash
             other => selected.extend(parse_patch(other)),
         }
     }
+    let removed_bloom =
+        legacy_all_layers || (selected.contains(&PatchId::Atmosphere) && saved_bloom.is_none());
     if legacy_all_layers || !legacy_layers.is_empty() {
         selected.insert(PatchId::Atmosphere);
         for option in patch_options(PatchId::Atmosphere) {
             let enabled = legacy_all_layers || legacy_layers.contains(option.key);
             options.set(PatchId::Atmosphere, option.key, enabled);
+        }
+    }
+    // Older settings keep the bloom they had, without turning on other screen filters.
+    if version < 1 {
+        if removed_bloom && !selected.contains(&PatchId::PostProcess) {
+            selected.insert(PatchId::PostProcess);
+            for option in patch_options(PatchId::PostProcess) {
+                options.set(PatchId::PostProcess, option.key, option.key == "bloom");
+            }
+        }
+        if selected.contains(&PatchId::PostProcess) {
+            options.set(PatchId::PostProcess, "bloom", removed_bloom);
+            // Bloom stays on when it is the only filter left, so the selection can still apply.
+            if !options.any_enabled(PatchId::PostProcess) {
+                options.set(PatchId::PostProcess, "bloom", true);
+            }
+        }
+        if removed_bloom && !options.any_enabled(PatchId::Atmosphere) {
+            selected.remove(&PatchId::Atmosphere);
         }
     }
     selected
@@ -518,12 +550,12 @@ mod tests {
         options.set(PatchId::MtxSoft, "town_portals", false);
         assert_eq!(options, PatchOptions::new());
 
-        options.set(PatchId::Atmosphere, "bloom", false);
-        assert!(!options.enabled(PatchId::Atmosphere, "bloom"));
+        options.set(PatchId::Atmosphere, "area", false);
+        assert!(!options.enabled(PatchId::Atmosphere, "area"));
         assert!(options.enabled(PatchId::Atmosphere, "fog"));
         assert!(!options.enabled(PatchId::MtxSoft, "town_portals"));
 
-        options.set(PatchId::Atmosphere, "bloom", true);
+        options.set(PatchId::Atmosphere, "area", true);
         assert_eq!(options, PatchOptions::new());
     }
 
@@ -548,7 +580,7 @@ mod tests {
         assert!(!all_profiles()[1].matches(&selected, &options));
 
         let mut edited = options.clone();
-        edited.set(PatchId::Atmosphere, "bloom", true);
+        edited.set(PatchId::PostProcess, "bloom", true);
         assert!(!clarity.matches(&selected, &edited));
 
         let mut extra = selected;
@@ -571,6 +603,7 @@ mod tests {
         let selected = parse_saved_patches(
             &names(&["env-particles", "fog", "minimap", "unknown"]),
             &mut options,
+            SAVED_SETTINGS_VERSION,
         );
         assert_eq!(
             selected,
@@ -584,7 +617,7 @@ mod tests {
     #[test]
     fn saved_weather_patches_migrate_to_matching_layers_only() {
         let mut options = PatchOptions::new();
-        let selected = parse_saved_patches(&names(&["fog", "rain"]), &mut options);
+        let selected = parse_saved_patches(&names(&["fog", "rain"]), &mut options, 0);
         assert_eq!(selected, HashSet::from([PatchId::Atmosphere]));
         let enabled: Vec<_> = patch_options(PatchId::Atmosphere)
             .iter()
@@ -595,11 +628,159 @@ mod tests {
     }
 
     #[test]
+    fn saved_bloom_choice_moves_to_screen_filters() {
+        let mut options = PatchOptions(BTreeMap::from([
+            ("atmosphere.bloom".to_string(), false),
+            ("atmosphere.fog".to_string(), false),
+        ]));
+        let selected =
+            parse_saved_patches(&names(&["atmosphere", "post-process"]), &mut options, 0);
+        assert_eq!(
+            selected,
+            HashSet::from([PatchId::Atmosphere, PatchId::PostProcess])
+        );
+        assert!(!options.enabled(PatchId::PostProcess, "bloom"));
+        assert!(!options.enabled(PatchId::Atmosphere, "fog"));
+        assert!(!options.0.contains_key("atmosphere.bloom"));
+    }
+
+    fn old_bloom_only_atmosphere() -> PatchOptions {
+        let mut options = PatchOptions::new();
+        for option in patch_options(PatchId::Atmosphere) {
+            options.set(PatchId::Atmosphere, option.key, false);
+        }
+        options
+    }
+
+    fn only_bloom_filter(options: &PatchOptions) -> bool {
+        patch_options(PatchId::PostProcess).iter().all(|option| {
+            options.enabled(PatchId::PostProcess, option.key) == (option.key == "bloom")
+        })
+    }
+
+    #[test]
+    fn old_bloom_only_atmosphere_becomes_bloom_only_screen_filters() {
+        let mut options = old_bloom_only_atmosphere();
+        let selected = parse_saved_patches(&names(&["atmosphere", "minimap"]), &mut options, 0);
+        assert_eq!(
+            selected,
+            HashSet::from([PatchId::PostProcess, PatchId::Minimap])
+        );
+        assert!(only_bloom_filter(&options));
+    }
+
+    #[test]
+    fn old_bloom_only_atmosphere_with_screen_filters_drops_atmosphere() {
+        let mut options = old_bloom_only_atmosphere();
+        let selected =
+            parse_saved_patches(&names(&["atmosphere", "post-process"]), &mut options, 0);
+        assert_eq!(selected, HashSet::from([PatchId::PostProcess]));
+        for option in patch_options(PatchId::PostProcess) {
+            assert!(options.enabled(PatchId::PostProcess, option.key));
+        }
+    }
+
+    #[test]
+    fn old_screen_filters_without_atmosphere_keep_bloom() {
+        for list in [&["post-process"][..], &["fog", "post-process"]] {
+            let mut options = PatchOptions::new();
+            let selected = parse_saved_patches(&names(list), &mut options, 0);
+            assert!(selected.contains(&PatchId::PostProcess), "{list:?}");
+            assert!(!options.enabled(PatchId::PostProcess, "bloom"), "{list:?}");
+            assert!(
+                options.enabled(PatchId::PostProcess, "vignette"),
+                "{list:?}"
+            );
+        }
+        let mut options = PatchOptions::new();
+        parse_saved_patches(
+            &names(&["post-process"]),
+            &mut options,
+            SAVED_SETTINGS_VERSION,
+        );
+        assert!(options.enabled(PatchId::PostProcess, "bloom"));
+    }
+
+    #[test]
+    fn save_from_a_downgrade_takes_bloom_from_atmosphere() {
+        let mut options = PatchOptions::new();
+        options.set(PatchId::PostProcess, "bloom", false);
+        let selected =
+            parse_saved_patches(&names(&["atmosphere", "post-process"]), &mut options, 0);
+        assert_eq!(
+            selected,
+            HashSet::from([PatchId::Atmosphere, PatchId::PostProcess])
+        );
+        assert!(options.enabled(PatchId::PostProcess, "bloom"));
+    }
+
+    #[test]
+    fn old_screen_filters_with_every_filter_off_keep_bloom_on() {
+        let mut options = PatchOptions::new();
+        for key in ["vignette", "depth_of_field", "desaturation"] {
+            options.set(PatchId::PostProcess, key, false);
+        }
+        let selected = parse_saved_patches(&names(&["post-process"]), &mut options, 0);
+        assert_eq!(selected, HashSet::from([PatchId::PostProcess]));
+        assert!(only_bloom_filter(&options));
+    }
+
+    #[test]
+    fn old_atmosphere_with_bloom_adds_bloom_only_screen_filters() {
+        for list in [&["atmosphere"][..], &["env-particles"]] {
+            let mut options = PatchOptions::new();
+            let selected = parse_saved_patches(&names(list), &mut options, 0);
+            assert_eq!(
+                selected,
+                HashSet::from([PatchId::Atmosphere, PatchId::PostProcess]),
+                "{list:?}"
+            );
+            assert!(options.enabled(PatchId::Atmosphere, "fog"));
+            assert!(only_bloom_filter(&options));
+        }
+    }
+
+    #[test]
+    fn old_atmosphere_with_bloom_unchecked_does_not_add_screen_filters() {
+        let mut options = PatchOptions(BTreeMap::from([("atmosphere.bloom".to_string(), false)]));
+        let selected = parse_saved_patches(&names(&["atmosphere"]), &mut options, 0);
+        assert_eq!(selected, HashSet::from([PatchId::Atmosphere]));
+    }
+
+    #[test]
+    fn old_selection_with_screen_filters_keeps_its_filter_options() {
+        let mut options = PatchOptions::new();
+        options.set(PatchId::PostProcess, "vignette", false);
+        let saved = options.clone();
+        let selected =
+            parse_saved_patches(&names(&["atmosphere", "post-process"]), &mut options, 0);
+        assert_eq!(
+            selected,
+            HashSet::from([PatchId::Atmosphere, PatchId::PostProcess])
+        );
+        assert_eq!(options, saved);
+    }
+
+    #[test]
+    fn current_settings_skip_the_bloom_selection_move() {
+        let mut options = old_bloom_only_atmosphere();
+        let saved = options.clone();
+        let selected = parse_saved_patches(
+            &names(&["atmosphere"]),
+            &mut options,
+            SAVED_SETTINGS_VERSION,
+        );
+        assert_eq!(selected, HashSet::from([PatchId::Atmosphere]));
+        assert_eq!(options, saved);
+    }
+
+    #[test]
     fn saved_names_keep_current_patches_and_aliases() {
         let mut options = PatchOptions::new();
         let selected = parse_saved_patches(
             &names(&["Camera", "zero-particles", "mtx-soft"]),
             &mut options,
+            0,
         );
         assert_eq!(
             selected,

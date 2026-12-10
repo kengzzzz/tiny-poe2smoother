@@ -20,8 +20,9 @@ use tiny_poe2smoother::install::display_path;
 use tiny_poe2smoother::patches::{
     ColorModEntry, EffectLevel, EffectSkillCatalogEntry, EffectSkillOverride, MinimapStyle,
     MonsterEffectCatalogEntry, MonsterEffectOverride, MtxCatalogEntry, OtherEffectCatalogEntry,
-    PatchId, PatchOptions, PatchParams, ProfileInfo, all_patches, all_profiles, default_color_mods,
-    display_stat_text, merge_with_defaults, parse_saved_patches, patch_info,
+    PatchId, PatchOptions, PatchParams, ProfileInfo, SAVED_SETTINGS_VERSION, all_patches,
+    all_profiles, default_color_mods, display_stat_text, merge_with_defaults, parse_saved_patches,
+    patch_info,
 };
 
 const PREFS_KEY: &str = "tiny-poe2smoother.gui.v1";
@@ -200,6 +201,8 @@ struct MtxRow {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct GuiPrefs {
+    #[serde(default)]
+    version: u32,
     game_dir_input: String,
     selected_patches: Vec<String>,
     #[serde(default)]
@@ -396,7 +399,8 @@ impl GuiApp {
 
     fn from_prefs(prefs: GuiPrefs) -> Self {
         let mut options = prefs.options;
-        let selected_patches = parse_saved_patches(&prefs.selected_patches, &mut options);
+        let selected_patches =
+            parse_saved_patches(&prefs.selected_patches, &mut options, prefs.version);
         let (selected_patches, options) =
             if selected_patches.is_empty() && !prefs.selected_patches.is_empty() {
                 let defaults = Self::default();
@@ -450,6 +454,7 @@ impl GuiApp {
             .map(|patch| patch.name.to_string())
             .collect();
         GuiPrefs {
+            version: SAVED_SETTINGS_VERSION,
             game_dir_input: self.game_dir_input.clone(),
             selected_patches,
             options: self.options.clone(),
@@ -1702,6 +1707,7 @@ fn mtx_catalog_rows(entries: &[MtxCatalogEntry]) -> Vec<MtxRow> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tiny_poe2smoother::patches::patch_options;
 
     fn patched_status(game_dir: PathBuf) -> AppStatus {
         AppStatus {
@@ -1902,9 +1908,68 @@ mod tests {
             zoom: 2.4,
             ..GuiPrefs::default()
         });
-        assert_eq!(app.selected_patches, HashSet::from([PatchId::Atmosphere]));
+        assert_eq!(
+            app.selected_patches,
+            HashSet::from([PatchId::Atmosphere, PatchId::PostProcess])
+        );
         assert!(app.options.any_enabled(PatchId::Atmosphere));
-        assert!(app.options.enabled(PatchId::Atmosphere, "bloom"));
+        assert!(app.options.enabled(PatchId::Atmosphere, "area"));
+    }
+
+    #[test]
+    fn old_bloom_only_atmosphere_prefs_can_still_apply() {
+        let mut options = PatchOptions::default();
+        for option in patch_options(PatchId::Atmosphere) {
+            options.set(PatchId::Atmosphere, option.key, false);
+        }
+        for saved in [&["atmosphere"][..], &["atmosphere", "post-process"]] {
+            let app = GuiApp::from_prefs(GuiPrefs {
+                selected_patches: saved.iter().map(ToString::to_string).collect(),
+                options: options.clone(),
+                zoom: 2.4,
+                ..GuiPrefs::default()
+            });
+            assert_eq!(
+                app.selected_patches,
+                HashSet::from([PatchId::PostProcess]),
+                "{saved:?}"
+            );
+            assert!(app.patch_request().is_ok(), "{saved:?}");
+        }
+    }
+
+    #[test]
+    fn bloom_only_screen_filters_without_a_version_can_still_apply() {
+        let mut options = PatchOptions::default();
+        for key in ["vignette", "depth_of_field", "desaturation"] {
+            options.set(PatchId::PostProcess, key, false);
+        }
+        let app = GuiApp::from_prefs(GuiPrefs {
+            selected_patches: vec!["post-process".to_string()],
+            options,
+            zoom: 2.4,
+            ..GuiPrefs::default()
+        });
+        assert_eq!(app.selected_patches, HashSet::from([PatchId::PostProcess]));
+        assert!(app.options.enabled(PatchId::PostProcess, "bloom"));
+        assert!(app.patch_request().is_ok());
+    }
+
+    #[test]
+    fn unselected_screen_filters_stay_unselected_after_a_restart() {
+        let mut app = GuiApp::from_prefs(GuiPrefs {
+            selected_patches: vec!["atmosphere".to_string()],
+            zoom: 2.4,
+            ..GuiPrefs::default()
+        });
+        assert!(app.selected_patches.contains(&PatchId::PostProcess));
+        app.selected_patches.remove(&PatchId::PostProcess);
+        let restored = GuiApp::from_prefs(app.prefs());
+        assert_eq!(
+            restored.selected_patches,
+            HashSet::from([PatchId::Atmosphere])
+        );
+        assert_eq!(restored.options, app.options);
     }
 
     #[test]
@@ -1947,14 +2012,14 @@ mod tests {
     fn applying_a_profile_replaces_selection_and_options() {
         let mut app = GuiApp::default();
         app.selected_patches.insert(PatchId::Camera);
-        app.options.set(PatchId::Atmosphere, "bloom", true);
+        app.options.set(PatchId::PostProcess, "bloom", false);
         assert_eq!(app.active_profile(), None);
 
         let performance = &all_profiles()[2];
         app.apply_profile(performance);
         assert_eq!(app.active_profile(), Some(2));
         assert!(!app.selected_patches.contains(&PatchId::Camera));
-        assert!(app.options.enabled(PatchId::Atmosphere, "bloom"));
+        assert!(app.options.enabled(PatchId::PostProcess, "bloom"));
     }
 
     #[test]
@@ -1963,7 +2028,7 @@ mod tests {
             selected_patches: HashSet::from([PatchId::PostProcess]),
             ..GuiApp::default()
         };
-        for key in ["vignette", "depth_of_field", "desaturation"] {
+        for key in ["vignette", "depth_of_field", "desaturation", "bloom"] {
             app.options.set(PatchId::PostProcess, key, false);
         }
         let err = app.patch_request().unwrap_err();

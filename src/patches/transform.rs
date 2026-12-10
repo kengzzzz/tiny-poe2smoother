@@ -21,6 +21,11 @@ static RAIN_INTENSITY_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#"("rain_intensity":\s*)([^,\r\n}]+)(,?)"#).unwrap());
 static CLOUDS_INTENSITY_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#"("clouds_intensity":\s*)([^,\r\n}]+)(,?)"#).unwrap());
+static BLOOM_SAMPLE_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"float3\s+bloom\s*=\s*SAMPLE_TEX2DLOD\s*\(\s*bloom_sampler\b[^;]*;").unwrap()
+});
+static BLOOM_DECLARATION_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"TEXTURE2D_DECL\s*\(\s*bloom_sampler\s*\)").unwrap());
 // Longest types first so float4x4 never half-matches float. Parameters allow
 // one nested paren level for macro params.
 static HLSL_FUNCTION_RE: LazyLock<Regex> = LazyLock::new(|| {
@@ -50,7 +55,6 @@ const ATMOSPHERE_LAYERS: &[(&str, &str)] = &[
     ("fog", "fog"),
     ("screenspace_fog", "screenspace_fog"),
     ("effect_spawner", "effect_spawner"),
-    ("bloom", "post_processing"),
 ];
 const LIGHT_LAYERS: &[&str] = &[
     "directional_light",
@@ -266,7 +270,24 @@ fn post_process(bytes: &[u8], options: &PatchOptions) -> Result<Vec<u8>> {
             );
         }
     }
+    if options.enabled(PatchId::PostProcess, "bloom") {
+        text = remove_bloom(text)?;
+    }
     Ok(text.into_bytes())
+}
+
+fn remove_bloom(text: String) -> Result<String> {
+    if let Cow::Owned(replaced) = BLOOM_SAMPLE_RE.replace_all(&text, "float3 bloom = (float3)0;") {
+        return Ok(replaced);
+    }
+    // BlackScreen stubs and an earlier pass leave the sampler only in its declaration.
+    if !(BLOOM_DECLARATION_RE.is_match(&text) && text.matches("bloom_sampler").count() == 1) {
+        bail!(
+            "postprocessuber.hlsl no longer has the expected bloom sample.\n\
+             Verify game files or wait for a tiny-poe2smoother update"
+        );
+    }
+    Ok(text)
 }
 
 fn delirium(bytes: &[u8]) -> Result<Vec<u8>> {
@@ -500,7 +521,6 @@ mod tests {
             ("\"fog\"", "\"xog\""),
             ("\"screenspace_fog\"", "\"xcreenspace_fog\""),
             ("\"effect_spawner\"", "\"xffect_spawner\""),
-            ("\"post_processing\"", "\"xost_processing\""),
         ] {
             text = text.replace(from, to);
         }
@@ -558,10 +578,6 @@ mod tests {
             atmosphere_with(&["clouds"]),
             ENV.replace("\"clouds_intensity\": 0.5", "\"clouds_intensity\": 0.0")
         );
-        assert_eq!(
-            atmosphere_with(&["bloom"]),
-            ENV.replace("\"post_processing\"", "\"xost_processing\"")
-        );
     }
 
     #[test]
@@ -586,7 +602,7 @@ mod tests {
         assert!(text.contains("\"xlobal_illumination\""));
     }
 
-    const UBER: &str = "uint dof_enable;\r\nuint desaturation_enable;\r\nuint vignette_enable;\r\nfloat4 main() {\r\n\tif ( dof_enable )\r\n\t{ blur(); }\r\n\tif( desaturation_enable )\r\n\t{ grey(); }\r\n\tif( vignette_enable )\r\n\t{ edge(); }\r\n\treturn c;\r\n}\r\n";
+    const UBER: &str = "uint dof_enable;\r\nuint desaturation_enable;\r\nuint vignette_enable;\r\nTEXTURE2D_DECL( bloom_sampler );\r\nfloat4 ApplyBloom(float4 colour)\r\n{\r\n\tfloat3 bloom = SAMPLE_TEX2DLOD( bloom_sampler, SamplerLinearClampNoBias, float4(uv, 0.0f, 0.0f )).rgb;\r\n\tcolour.rgb = (colour.rgb * original_intensity + bloom);\r\n\treturn colour;\r\n}\r\nfloat4 main() {\r\n\tif ( dof_enable )\r\n\t{ blur(); }\r\n\tif( desaturation_enable )\r\n\t{ grey(); }\r\n\tif( vignette_enable )\r\n\t{ edge(); }\r\n\treturn c;\r\n}\r\n";
 
     #[test]
     fn post_process_switches_off_selected_filters() {
@@ -626,6 +642,55 @@ mod tests {
 
         let removed = UBER.replace("vignette_enable", "edge_enable");
         assert!(transform(PatchId::PostProcess, path, removed.as_bytes(), ctx).is_err());
+    }
+
+    #[test]
+    fn post_process_removes_bloom_unless_unchecked() {
+        let path = "shaders/postprocessuber.hlsl";
+        let ctx = TransformCtx::default();
+        let out = transform(PatchId::PostProcess, path, UBER.as_bytes(), ctx).unwrap();
+        let text = String::from_utf8(out.clone()).unwrap();
+        assert!(text.contains("\tfloat3 bloom = (float3)0;\r\n"));
+        assert!(text.contains("original_intensity + bloom"));
+        assert_eq!(text.matches("bloom_sampler").count(), 1);
+        assert_eq!(
+            transform(PatchId::PostProcess, path, &out, ctx).unwrap(),
+            out
+        );
+
+        let mut options = PatchOptions::new();
+        options.set(PatchId::PostProcess, "bloom", false);
+        let ctx = TransformCtx {
+            options: &options,
+            ..TransformCtx::default()
+        };
+        let out = transform(PatchId::PostProcess, path, UBER.as_bytes(), ctx).unwrap();
+        assert!(
+            String::from_utf8(out)
+                .unwrap()
+                .contains("SAMPLE_TEX2DLOD( bloom_sampler")
+        );
+
+        let changed = UBER.replace(
+            "SAMPLE_TEX2DLOD( bloom_sampler",
+            "LOAD_TEX2D( bloom_sampler",
+        );
+        let ctx = TransformCtx::default();
+        assert!(transform(PatchId::PostProcess, path, changed.as_bytes(), ctx).is_err());
+
+        let spaced = UBER
+            .replace("SAMPLE_TEX2DLOD(", "SAMPLE_TEX2DLOD (")
+            .replace("TEXTURE2D_DECL(", "TEXTURE2D_DECL (");
+        let out = transform(PatchId::PostProcess, path, spaced.as_bytes(), ctx).unwrap();
+        assert!(
+            String::from_utf8(out.clone())
+                .unwrap()
+                .contains("\tfloat3 bloom = (float3)0;\r\n")
+        );
+        assert_eq!(
+            transform(PatchId::PostProcess, path, &out, ctx).unwrap(),
+            out
+        );
     }
 
     #[test]

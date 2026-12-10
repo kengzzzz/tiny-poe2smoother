@@ -11,8 +11,8 @@ Pick a profile or choose patches yourself. Patches with sub-options expand when 
 | Area | Patches |
 | --- | --- |
 | Camera & Map | Camera zoom (1.2× to 2.4×), minimap reveal with custom colors, no Atlas fog of war |
-| Environment | Fog, rain, clouds, weather particles, bloom, shadows, lighting |
-| Screen | No vignette, depth of field, or chill and low life filters. Black screen mode that keeps the UI |
+| Environment | Fog, rain, clouds, weather particles, shadows, lighting |
+| Screen | No vignette, depth of field, bloom, or chill and low life filters. Black screen mode that keeps the UI |
 | Effects | Fewer skill and monster effects, particles, and Delirium. No MTX effects, which also covers some unique item visuals |
 | Audio | Mute effect sounds, or only skill or monster sounds |
 | Interface | Colored mod text, compact Alt tooltips (English client), always visible health bars |

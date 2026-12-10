@@ -4,6 +4,7 @@
 
 ### Changes
 - Lighting: the Sun & moon option is now called "Brighter dark areas". It never turned the sun off. It uses the game's default sun, which makes dark areas like Clearfell Encampment brighter.
+- Bloom moved from Atmosphere to Screen filters and now removes bloom in every area. Before, it only did something in a few hideouts and login screens. Your saved setup still removes bloom if it did before, and leaves it if it didn't. If you used Bloom without Screen filters, Screen filters is now selected with only Bloom checked.
 
 ### Fixes
 - Minimap: unexplored areas no longer turn blue when Reveal is set around 50%.
