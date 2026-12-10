@@ -177,7 +177,7 @@ pub fn all_patches() -> &'static [PatchInfo] {
             id: PatchId::Light,
             name: "light",
             title: "Lighting",
-            description: "Turn off selected lighting systems.",
+            description: "Brighten dark areas and turn off selected lighting systems.",
         },
         PatchInfo {
             id: PatchId::PostProcess,
@@ -297,8 +297,8 @@ const ATMOSPHERE_OPTIONS: &[PatchOption] = &[
 const LIGHT_OPTIONS: &[PatchOption] = &[
     on(
         "directional_light",
-        "Sun & moon",
-        "Directional light and the shadows it casts.",
+        "Brighter dark areas",
+        "Uses the game's default sun in every area, which lights up dark places.",
     ),
     on(
         "player_light",

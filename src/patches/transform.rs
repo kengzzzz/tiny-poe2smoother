@@ -44,7 +44,7 @@ static EFFECT_KEEP_BLOCKS: LazyLock<HashSet<&'static str>> = LazyLock::new(|| {
 static SOUND_EMPTY_BLOCKS: LazyLock<HashSet<&'static str>> =
     LazyLock::new(|| ["SoundEvents", "SoundParams"].into_iter().collect());
 
-/// Misspelling a layer name disables it. The client ignores layers it doesn't recognise.
+/// The client ignores a misspelled layer name and falls back to its default values.
 const ATMOSPHERE_LAYERS: &[(&str, &str)] = &[
     ("area", "area"),
     ("fog", "fog"),

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+### Changes
+- Lighting: the Sun & moon option is now called "Brighter dark areas". It never turned the sun off. It uses the game's default sun, which makes dark areas like Clearfell Encampment brighter.
+
 ### Fixes
 - Minimap: unexplored areas no longer turn blue when Reveal is set around 50%.
 
