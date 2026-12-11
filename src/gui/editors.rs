@@ -4,6 +4,7 @@ use tiny_poe2smoother::patches::{
     ColorModEntry, EffectLevel, PRESET_COLORS, PatchId, default_color_mods,
 };
 
+use super::settings;
 use super::theme::{self, palette};
 use super::widgets::{self, count_label, small_action};
 use crate::{ColorRowRef, EffectsEditorTab, GuiApp};
@@ -11,6 +12,9 @@ use crate::{ColorRowRef, EffectsEditorTab, GuiApp};
 const COLOR_ROW_HEIGHT: f32 = 26.0;
 /// Card margins and strokes, the gap and button row under every list, and room to the window edge.
 const DIALOG_RESERVED_HEIGHT: f32 = 2.0 * 21.0 + 6.0 + 10.0 + 34.0 + 2.0 * 12.0;
+/// A list dialog's height from its top to the end of its list on a tall window. It gives the
+/// effects lists 380 under their tabs, search and header.
+const DIALOG_MAX_BODY_HEIGHT: f32 = 508.0;
 
 pub fn draw_color_editor(app: &mut GuiApp, ctx: &egui::Context) {
     let modal = egui::Modal::new(egui::Id::unique("color_mods_editor"))
@@ -18,18 +22,17 @@ pub fn draw_color_editor(app: &mut GuiApp, ctx: &egui::Context) {
         .backdrop_color(egui::Color32::from_black_alpha(140))
         .show(ctx, |ui| {
             ui.set_width(640.0);
-            ui.label(theme::heading_text("Color mods"));
-            ui.add_space(2.0);
-            ui.label(theme::caption_text(
-                "Color modifier text on waystones, items, and tablets.",
-            ));
+            ui.label(theme::heading_text("Mod colors"));
             ui.add_space(8.0);
+            let off = !app.selected_patches.contains(&PatchId::ColorMods);
+            off_banner(app, ui, PatchId::ColorMods, off);
             ui.add(
                 egui::TextEdit::singleline(&mut app.color_search)
-                    .hint_text("Search stat id or text (regex, \"quotes\", !exclude)")
+                    .hint_text("Search mods")
                     .desired_width(f32::INFINITY)
                     .margin(egui::Margin::symmetric(10, 8)),
-            );
+            )
+            .on_hover_text(SEARCH_HELP);
             ui.add_space(6.0);
             if app.catalog_task.is_some() {
                 ui.horizontal(|ui| {
@@ -47,9 +50,12 @@ pub fn draw_color_editor(app: &mut GuiApp, ctx: &egui::Context) {
 
             app.refresh_color_filter();
             let row_count = app.color_filter_rows.len();
+            let colored = app.color_mods.iter().filter(|entry| entry.enabled).count();
+            ui.label(theme::caption_text(&format!("{colored} colored")));
+            ui.add_space(4.0);
             egui::ScrollArea::vertical()
                 .max_height(list_max_height(ui))
-                .auto_shrink([false, true])
+                .auto_shrink([false, false])
                 .show_rows(ui, COLOR_ROW_HEIGHT, row_count, |ui, range| {
                     for i in range {
                         let row = app.color_filter_rows[i];
@@ -58,14 +64,11 @@ pub fn draw_color_editor(app: &mut GuiApp, ctx: &egui::Context) {
                 });
 
             ui.add_space(10.0);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            widgets::button_row(ui, |ui| {
                 if ui.add(widgets::primary_button("Close")).clicked() {
                     app.show_color_editor = false;
                 }
-                if ui
-                    .add(widgets::secondary_button("Reset to defaults"))
-                    .clicked()
-                {
+                if ui.add(widgets::secondary_button("Reset colors")).clicked() {
                     app.color_mods = default_color_mods();
                     app.color_filter_key = None;
                 }
@@ -150,14 +153,15 @@ fn color_row_ui(ui: &mut egui::Ui, entry: &mut ColorModEntry, text: Option<&str>
 }
 
 const EFFECTS_SKILLS_DESCRIPTION: &str =
-    "Toggled on strips heavy client effects (default) · off keeps original visuals.";
-const EFFECTS_MONSTERS_DESCRIPTION: &str = "Toggled on strips heavy client effects (default) · off keeps original visuals. \
-     Shared effects stay original for all monsters using them · unlisted monsters stay reduced.";
-const EFFECTS_OTHERS_DESCRIPTION: &str = "Shared or unmapped effects (default reduced) · off keeps original visuals, including \
-     referenced particles even with Particles enabled. Kept effects stay original for other users.";
-
-const MTX_DESCRIPTION: &str = "Checked effects are removed (default) · uncheck to keep one. A kept effect \
-     also keeps the files it uses, even with Effects or Particles on.";
+    "Checked skills keep their original look. The rest are toned down.";
+const EFFECTS_MONSTERS_DESCRIPTION: &str = "Checked monsters keep their original look. Effects they share \
+     stay original for every monster that uses them. Monsters not listed stay toned down.";
+const EFFECTS_OTHERS_DESCRIPTION: &str = "Effects shared by several skills or monsters. Keeping one keeps it \
+     for everything that uses it, including its particles with Remove all particles on.";
+const MTX_DESCRIPTION: &str = "Checked MTX keep their original look. A kept MTX also keeps the files \
+     it uses, even with other settings on.";
+const SEARCH_HELP: &str =
+    "Every word must match. Use \"quotes\" for a phrase, ! to exclude, and | for either word.";
 
 pub fn draw_effects_editor(app: &mut GuiApp, ctx: &egui::Context) {
     app.invalidate_effect_catalogs_if_stale();
@@ -167,21 +171,40 @@ pub fn draw_effects_editor(app: &mut GuiApp, ctx: &egui::Context) {
         .show(ctx, |ui| {
             ui.set_width(640.0);
             ui.horizontal(|ui| {
-                ui.label(theme::heading_text("Effects"));
+                ui.label(theme::heading_text("Effects to keep"));
                 ui.add_space(8.0);
-                for (tab, label) in [
-                    (EffectsEditorTab::Skills, "Skills"),
-                    (EffectsEditorTab::Monsters, "Monsters"),
-                    (EffectsEditorTab::Others, "Others"),
+                for (tab, label, hover) in [
+                    (
+                        EffectsEditorTab::Skills,
+                        "Skills",
+                        EFFECTS_SKILLS_DESCRIPTION,
+                    ),
+                    (
+                        EffectsEditorTab::Monsters,
+                        "Monsters",
+                        EFFECTS_MONSTERS_DESCRIPTION,
+                    ),
+                    (
+                        EffectsEditorTab::Others,
+                        "Shared effects",
+                        EFFECTS_OTHERS_DESCRIPTION,
+                    ),
                 ] {
                     let active = app.effects_editor_tab == tab;
-                    if ui.add(widgets::chip(label, active)).clicked() && !active {
+                    if ui
+                        .add(widgets::chip(label, active))
+                        .on_hover_text(hover)
+                        .clicked()
+                        && !active
+                    {
                         app.effects_editor_tab = tab;
                         app.ensure_active_effects_tab_loading();
                     }
                 }
             });
-            ui.add_space(2.0);
+            ui.add_space(8.0);
+            let off = !app.effects_editor_accessible();
+            off_banner(app, ui, PatchId::Effects, off);
             match app.effects_editor_tab {
                 EffectsEditorTab::Skills => draw_effects_skills_tab(app, ui),
                 EffectsEditorTab::Monsters => draw_effects_monsters_tab(app, ui),
@@ -195,15 +218,14 @@ pub fn draw_effects_editor(app: &mut GuiApp, ctx: &egui::Context) {
 }
 
 fn draw_effects_skills_tab(app: &mut GuiApp, ui: &mut egui::Ui) {
-    draw_effects_tab_description(ui, EFFECTS_SKILLS_DESCRIPTION);
-    ui.add_space(8.0);
     ui.add(
         egui::TextEdit::singleline(&mut app.effects_search)
             .id_salt("effects_skills_search")
-            .hint_text("Search skills (regex, \"quotes\", !exclude)")
+            .hint_text("Search skills")
             .desired_width(f32::INFINITY)
             .margin(egui::Margin::symmetric(10, 8)),
-    );
+    )
+    .on_hover_text(SEARCH_HELP);
     ui.add_space(6.0);
     if app.effect_catalog_task.is_some() {
         ui.horizontal(|ui| {
@@ -247,10 +269,11 @@ fn draw_effects_skills_tab(app: &mut GuiApp, ui: &mut egui::Ui) {
             .iter()
             .flat_map(|&idx| &catalog[idx].folders),
     );
+    let kept = app.kept_original_effect_skill_count();
     draw_effects_list_header(
         ui,
         |ui| {
-            ui.label(theme::caption_text(&format!("{row_count} shown")));
+            ui.label(theme::caption_text(&shown_kept(row_count, kept)));
         },
         |_| {},
     );
@@ -264,8 +287,7 @@ fn draw_effects_skills_tab(app: &mut GuiApp, ui: &mut egui::Ui) {
     egui::ScrollArea::vertical()
         .id_salt("effects_skills_list")
         .max_height(list_max_height(ui))
-        // A failed list has no rows, so it shouldn't hold the dialog open past the window.
-        .auto_shrink([false, app.effect_catalog_error.is_some()])
+        .auto_shrink([false, false])
         .show_rows(ui, COLOR_ROW_HEIGHT, row_count, |ui, range| {
             for i in range {
                 let idx = app.effects_filter_rows[i];
@@ -274,19 +296,19 @@ fn draw_effects_skills_tab(app: &mut GuiApp, ui: &mut egui::Ui) {
         });
 
     ui.add_space(10.0);
-    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+    widgets::button_row(ui, |ui| {
         if ui.add(widgets::primary_button("Close")).clicked() {
             app.show_effects_editor = false;
         }
         ui.add_enabled_ui(row_count > 0, |ui| {
-            if ui.add(widgets::secondary_button("Uncheck all")).clicked() {
-                app.apply_effect_level_to_filtered_rows(EffectLevel::Full);
-            }
             ui.add_enabled_ui(can_bulk_reduce, |ui| {
-                if ui.add(widgets::secondary_button("Check all")).clicked() {
+                if ui.add(widgets::secondary_button("Reduce shown")).clicked() {
                     app.apply_effect_level_to_filtered_rows(EffectLevel::Reduced);
                 }
             });
+            if ui.add(widgets::secondary_button("Keep shown")).clicked() {
+                app.apply_effect_level_to_filtered_rows(EffectLevel::Full);
+            }
         });
     });
 }
@@ -300,7 +322,8 @@ fn draw_effect_skill_row(app: &mut GuiApp, ui: &mut egui::Ui, idx: usize) {
     let level = app.effect_level_for_folders(&row.folders);
     let reducible = app.can_reduce_effect_folders(&row.folders);
     let mixed = level.is_none();
-    let mut reduced = level == Some(EffectLevel::Reduced);
+    // A mixed row starts checked, so a click reduces it.
+    let mut kept = level != Some(EffectLevel::Reduced);
     let blocked = level != Some(EffectLevel::Reduced) && !reducible;
     let hover = row_hover(&row.hover, blocked);
     let changed = ui
@@ -310,7 +333,7 @@ fn draw_effect_skill_row(app: &mut GuiApp, ui: &mut egui::Ui, idx: usize) {
             |ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
                 let toggle = ui.add_enabled_ui(!blocked, |ui| {
-                    ui.add(egui::Checkbox::without_text(&mut reduced).indeterminate(mixed))
+                    ui.add(egui::Checkbox::without_text(&mut kept).indeterminate(mixed))
                 });
                 let toggle = toggle.inner;
                 ui.add_space(4.0);
@@ -331,25 +354,24 @@ fn draw_effect_skill_row(app: &mut GuiApp, ui: &mut egui::Ui, idx: usize) {
         .inner;
     if changed {
         let folders = row.folders.clone();
-        let new_level = if reduced {
-            EffectLevel::Reduced
-        } else {
+        let new_level = if kept {
             EffectLevel::Full
+        } else {
+            EffectLevel::Reduced
         };
         app.set_skill_folders_level(&folders, new_level);
     }
 }
 
 fn draw_effects_others_tab(app: &mut GuiApp, ui: &mut egui::Ui) {
-    draw_effects_tab_description(ui, EFFECTS_OTHERS_DESCRIPTION);
-    ui.add_space(8.0);
     ui.add(
         egui::TextEdit::singleline(&mut app.others_search)
             .id_salt("effects_others_search")
-            .hint_text("Search shared effects (regex, \"quotes\", !exclude)")
+            .hint_text("Search shared effects")
             .desired_width(f32::INFINITY)
             .margin(egui::Margin::symmetric(10, 8)),
-    );
+    )
+    .on_hover_text(SEARCH_HELP);
     ui.add_space(6.0);
     if app.other_catalog_task.is_some() {
         ui.horizontal(|ui| {
@@ -395,10 +417,11 @@ fn draw_effects_others_tab(app: &mut GuiApp, ui: &mut egui::Ui) {
             .iter()
             .map(|&idx| &catalog[idx].folder),
     );
+    let kept = app.kept_original_other_effect_count();
     draw_effects_list_header(
         ui,
         |ui| {
-            ui.label(theme::caption_text(&format!("{row_count} shown")));
+            ui.label(theme::caption_text(&shown_kept(row_count, kept)));
         },
         |_| {},
     );
@@ -412,7 +435,7 @@ fn draw_effects_others_tab(app: &mut GuiApp, ui: &mut egui::Ui) {
     egui::ScrollArea::vertical()
         .id_salt("effects_others_list")
         .max_height(list_max_height(ui))
-        .auto_shrink([false, app.other_catalog_error.is_some()])
+        .auto_shrink([false, false])
         .show_rows(ui, COLOR_ROW_HEIGHT, row_count, |ui, range| {
             for i in range {
                 let idx = app.others_filter_rows[i];
@@ -421,19 +444,19 @@ fn draw_effects_others_tab(app: &mut GuiApp, ui: &mut egui::Ui) {
         });
 
     ui.add_space(10.0);
-    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+    widgets::button_row(ui, |ui| {
         if ui.add(widgets::primary_button("Close")).clicked() {
             app.show_effects_editor = false;
         }
         ui.add_enabled_ui(row_count > 0, |ui| {
-            if ui.add(widgets::secondary_button("Uncheck all")).clicked() {
-                app.apply_other_effect_level_to_filtered_rows(EffectLevel::Full);
-            }
             ui.add_enabled_ui(can_bulk_reduce, |ui| {
-                if ui.add(widgets::secondary_button("Check all")).clicked() {
+                if ui.add(widgets::secondary_button("Reduce shown")).clicked() {
                     app.apply_other_effect_level_to_filtered_rows(EffectLevel::Reduced);
                 }
             });
+            if ui.add(widgets::secondary_button("Keep shown")).clicked() {
+                app.apply_other_effect_level_to_filtered_rows(EffectLevel::Full);
+            }
         });
     });
 }
@@ -446,7 +469,7 @@ fn draw_other_effect_row(app: &mut GuiApp, ui: &mut egui::Ui, idx: usize) {
     let row = &catalog[idx];
     let level = app.other_effect_level(&row.folder);
     let reducible = app.can_reduce_effect_folders(std::slice::from_ref(&row.folder));
-    let mut reduced = level == EffectLevel::Reduced;
+    let mut kept = level == EffectLevel::Full;
     let blocked = level == EffectLevel::Full && !reducible;
     let hover = row_hover(&row.hover, blocked);
     let changed = ui
@@ -456,7 +479,7 @@ fn draw_other_effect_row(app: &mut GuiApp, ui: &mut egui::Ui, idx: usize) {
             |ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
                 let toggle = ui.add_enabled_ui(!blocked, |ui| {
-                    ui.add(egui::Checkbox::without_text(&mut reduced))
+                    ui.add(egui::Checkbox::without_text(&mut kept))
                 });
                 let toggle = toggle.inner;
                 ui.add_space(4.0);
@@ -477,25 +500,24 @@ fn draw_other_effect_row(app: &mut GuiApp, ui: &mut egui::Ui, idx: usize) {
         .inner;
     if changed {
         let folder = row.folder.clone();
-        let new_level = if reduced {
-            EffectLevel::Reduced
-        } else {
+        let new_level = if kept {
             EffectLevel::Full
+        } else {
+            EffectLevel::Reduced
         };
         app.set_other_effect_level(&folder, new_level);
     }
 }
 
 fn draw_effects_monsters_tab(app: &mut GuiApp, ui: &mut egui::Ui) {
-    draw_effects_tab_description(ui, EFFECTS_MONSTERS_DESCRIPTION);
-    ui.add_space(8.0);
     ui.add(
         egui::TextEdit::singleline(&mut app.monsters_search)
             .id_salt("effects_monsters_search")
-            .hint_text("Search monsters (regex, \"quotes\", !exclude)")
+            .hint_text("Search monsters")
             .desired_width(f32::INFINITY)
             .margin(egui::Margin::symmetric(10, 8)),
-    );
+    )
+    .on_hover_text(SEARCH_HELP);
     ui.add_space(6.0);
     if app.monster_catalog_task.is_some() {
         ui.horizontal(|ui| {
@@ -523,7 +545,8 @@ fn draw_effects_monsters_tab(app: &mut GuiApp, ui: &mut egui::Ui) {
             app.show_unnamed_monsters = show_unnamed.get();
             app.refresh_monsters_filter();
             let row_count = app.monsters_filter_rows.len();
-            ui.label(theme::caption_text(&format!("{row_count} shown")));
+            let kept = app.kept_original_monster_count();
+            ui.label(theme::caption_text(&shown_kept(row_count, kept)));
             row_count
         },
         |ui| {
@@ -533,8 +556,7 @@ fn draw_effects_monsters_tab(app: &mut GuiApp, ui: &mut egui::Ui) {
                 ui.push_id("effects_monsters_show_unnamed", |ui| {
                     ui.checkbox(
                         &mut show,
-                        egui::RichText::new(format!("Show unnamed entities ({unnamed_rows})"))
-                            .size(11.5),
+                        egui::RichText::new(format!("Show unnamed ({unnamed_rows})")).size(11.5),
                     )
                     .on_hover_text(
                         "Internal rows with no in-game name. While hidden, rows keeping \
@@ -558,7 +580,7 @@ fn draw_effects_monsters_tab(app: &mut GuiApp, ui: &mut egui::Ui) {
     egui::ScrollArea::vertical()
         .id_salt("effects_monsters_list")
         .max_height(list_max_height(ui))
-        .auto_shrink([false, app.monster_catalog_error.is_some()])
+        .auto_shrink([false, false])
         .show_rows(ui, COLOR_ROW_HEIGHT, row_count, |ui, range| {
             for i in range {
                 let idx = app.monsters_filter_rows[i];
@@ -567,16 +589,16 @@ fn draw_effects_monsters_tab(app: &mut GuiApp, ui: &mut egui::Ui) {
         });
 
     ui.add_space(10.0);
-    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+    widgets::button_row(ui, |ui| {
         if ui.add(widgets::primary_button("Close")).clicked() {
             app.show_effects_editor = false;
         }
         ui.add_enabled_ui(row_count > 0, |ui| {
-            if ui.add(widgets::secondary_button("Uncheck all")).clicked() {
-                app.apply_monster_level_to_filtered_rows(EffectLevel::Full);
-            }
-            if ui.add(widgets::secondary_button("Check all")).clicked() {
+            if ui.add(widgets::secondary_button("Reduce shown")).clicked() {
                 app.apply_monster_level_to_filtered_rows(EffectLevel::Reduced);
+            }
+            if ui.add(widgets::secondary_button("Keep shown")).clicked() {
+                app.apply_monster_level_to_filtered_rows(EffectLevel::Full);
             }
         });
     });
@@ -597,31 +619,35 @@ pub fn draw_mtx_editor(app: &mut GuiApp, ctx: &egui::Context) {
 }
 
 fn draw_mtx_tab(app: &mut GuiApp, ui: &mut egui::Ui) {
-    ui.label(theme::heading_text("MTX effects"));
-    ui.add_space(2.0);
-    draw_effects_tab_description(ui, MTX_DESCRIPTION);
+    ui.label(theme::heading_text("MTX to keep"))
+        .on_hover_text(MTX_DESCRIPTION);
     ui.add_space(8.0);
+    let off = !app.selected_patches.contains(&PatchId::MtxSoft);
+    off_banner(app, ui, PatchId::MtxSoft, off);
     ui.add(
         egui::TextEdit::singleline(&mut app.mtx_search)
             .id_salt("mtx_search")
-            .hint_text("Search by name or effect file (regex, \"quotes\", !exclude)")
+            .hint_text("Search MTX")
             .desired_width(f32::INFINITY)
             .margin(egui::Margin::symmetric(10, 8)),
-    );
+    )
+    .on_hover_text("Search by name or effect file. Every word must match.");
     ui.add_space(6.0);
     app.refresh_mtx_filter();
     let row_count = app.mtx_filter_rows.len();
     let portals_hidden = !app.options.enabled(PatchId::MtxSoft, "town_portals");
+    let kept = app.kept_original_mtx_count();
     draw_effects_list_header(
         ui,
         |ui| {
-            ui.label(theme::caption_text(&format!("{row_count} shown")));
+            ui.label(theme::caption_text(&shown_kept(row_count, kept)));
         },
         |ui| {
             if portals_hidden {
-                ui.label(theme::caption_text(
-                    "Town portals stay visible, so they are not listed",
-                ));
+                ui.label(theme::caption_text("Portals not listed"))
+                    .on_hover_text(
+                        "Town portals stay visible while the Town portals option is off.",
+                    );
             }
         },
     );
@@ -638,16 +664,16 @@ fn draw_mtx_tab(app: &mut GuiApp, ui: &mut egui::Ui) {
         });
 
     ui.add_space(10.0);
-    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+    widgets::button_row(ui, |ui| {
         if ui.add(widgets::primary_button("Close")).clicked() {
             app.show_mtx_editor = false;
         }
         ui.add_enabled_ui(row_count > 0, |ui| {
-            if ui.add(widgets::secondary_button("Uncheck all")).clicked() {
-                app.set_filtered_mtx_kept(true);
-            }
-            if ui.add(widgets::secondary_button("Check all")).clicked() {
+            if ui.add(widgets::secondary_button("Remove shown")).clicked() {
                 app.set_filtered_mtx_kept(false);
+            }
+            if ui.add(widgets::secondary_button("Keep shown")).clicked() {
+                app.set_filtered_mtx_kept(true);
             }
         });
     });
@@ -655,31 +681,27 @@ fn draw_mtx_tab(app: &mut GuiApp, ui: &mut egui::Ui) {
 
 fn draw_mtx_list_row(app: &mut GuiApp, ui: &mut egui::Ui, idx: usize) {
     let row = &app.mtx_catalog[idx];
-    let mut removed = !app.kept_mtx.contains(&row.folder);
+    let mut kept = app.kept_mtx.contains(&row.folder);
     ui.allocate_ui_with_layout(
         egui::vec2(ui.available_width(), COLOR_ROW_HEIGHT),
         egui::Layout::left_to_right(egui::Align::Center),
         |ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
-            let toggle = ui.add(egui::Checkbox::without_text(&mut removed));
+            let toggle = ui.add(egui::Checkbox::without_text(&mut kept));
             if toggle.changed() {
-                if removed {
-                    app.kept_mtx.remove(&row.folder);
-                } else {
+                if kept {
                     app.kept_mtx.insert(row.folder.clone());
+                } else {
+                    app.kept_mtx.remove(&row.folder);
                 }
             }
             ui.add_space(4.0);
             ui.add(
-                egui::Label::new(
-                    egui::RichText::new(&row.display)
-                        .size(11.5)
-                        .color(if removed {
-                            palette::TEXT_MUTED
-                        } else {
-                            palette::TEXT
-                        }),
-                )
+                egui::Label::new(egui::RichText::new(&row.display).size(11.5).color(if kept {
+                    palette::TEXT
+                } else {
+                    palette::TEXT_MUTED
+                }))
                 .truncate(),
             )
             .on_hover_text(Arc::clone(&row.hover));
@@ -699,19 +721,25 @@ fn draw_mtx_list_row(app: &mut GuiApp, ui: &mut egui::Ui, idx: usize) {
     );
 }
 
-fn draw_effects_tab_description(ui: &mut egui::Ui, text: &str) {
-    // Reserve two lines on every tab so the search field doesn't jump.
-    let height = 2.0 * ui.text_style_height(&egui::TextStyle::Small);
-    let (rect, _) = ui.allocate_exact_size(
-        egui::vec2(ui.available_width(), height),
-        egui::Sense::hover(),
-    );
-    ui.new_child(
-        egui::UiBuilder::new()
-            .max_rect(rect)
-            .layout(egui::Layout::top_down(egui::Align::Min)),
-    )
-    .add(egui::Label::new(theme::caption_text(text)).wrap());
+fn shown_kept(shown: usize, kept: usize) -> String {
+    if kept == 0 {
+        format!("{shown} shown, none kept")
+    } else {
+        format!("{shown} shown, {kept} kept")
+    }
+}
+
+/// A list only matters while its setting is on, so say so and offer to turn it on.
+fn off_banner(app: &mut GuiApp, ui: &mut egui::Ui, patch: PatchId, off: bool) {
+    if !off {
+        return;
+    }
+    let setting = settings::setting_for(patch);
+    let text = format!("{} is off", setting.title());
+    if widgets::banner(ui, &text, palette::WARNING, Some("Turn on")) {
+        setting.set_on(true, &mut app.selected_patches, &mut app.options);
+    }
+    ui.add_space(8.0);
 }
 
 fn draw_effects_list_header<L, R>(
@@ -737,18 +765,19 @@ fn draw_monster_row(app: &mut GuiApp, ui: &mut egui::Ui, idx: usize) {
     let keys = &row.monster_keys;
     let level = app.monster_level_for_keys(keys);
     let mixed = level.is_none();
-    let mut reduced = level == Some(EffectLevel::Reduced);
+    // A mixed row starts checked, so a click reduces it.
+    let mut kept = level != Some(EffectLevel::Reduced);
     ui.allocate_ui_with_layout(
         egui::vec2(ui.available_width(), COLOR_ROW_HEIGHT),
         egui::Layout::left_to_right(egui::Align::Center),
         |ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
-            let toggle = ui.add(egui::Checkbox::without_text(&mut reduced).indeterminate(mixed));
+            let toggle = ui.add(egui::Checkbox::without_text(&mut kept).indeterminate(mixed));
             if toggle.changed() {
-                let new_level = if reduced {
-                    EffectLevel::Reduced
-                } else {
+                let new_level = if kept {
                     EffectLevel::Full
+                } else {
+                    EffectLevel::Reduced
                 };
                 for key in keys {
                     if new_level == EffectLevel::Reduced {
@@ -791,10 +820,14 @@ fn monster_context_label(context: &str) -> String {
     format!("· {context}")
 }
 
-/// A list takes the height the window has left, so its dialog never runs off screen.
+/// A list takes what the rows above it leave of a fixed body height. Banners, status rows and
+/// notices then come and go without resizing the centered dialog. Only a list at its floor, on a
+/// very short window, lets the dialog grow.
 fn list_max_height(ui: &egui::Ui) -> f32 {
     let above = ui.cursor().min.y - ui.max_rect().min.y;
-    (ui.ctx().content_rect().height() - above - DIALOG_RESERVED_HEIGHT).clamp(120.0, 380.0)
+    let body =
+        (ui.ctx().content_rect().height() - DIALOG_RESERVED_HEIGHT).min(DIALOG_MAX_BODY_HEIGHT);
+    (body - above).max(120.0)
 }
 
 /// Errors can carry several lines of help, so the row shows the first and hovers the rest.
@@ -864,31 +897,6 @@ mod tests {
         })
         .drop_without_applying_deltas();
         assert_eq!(ctx.data(egui::util::IdTypeMap::count::<TextEditState>), 3);
-    }
-
-    #[test]
-    fn effects_tab_descriptions_reserve_the_same_height() {
-        fn description_bottom(text: &str) -> f32 {
-            let ctx = egui::Context::default();
-            theme::install_fonts(&ctx);
-            let mut bottom = 0.0;
-            ctx.run_ui(egui::RawInput::default(), |ui| {
-                ui.set_width(640.0);
-                draw_effects_tab_description(ui, text);
-                bottom = ui.cursor().top();
-            })
-            .drop_without_applying_deltas();
-            bottom
-        }
-
-        assert_eq!(
-            description_bottom(EFFECTS_SKILLS_DESCRIPTION),
-            description_bottom(EFFECTS_MONSTERS_DESCRIPTION)
-        );
-        assert_eq!(
-            description_bottom(EFFECTS_SKILLS_DESCRIPTION),
-            description_bottom(EFFECTS_OTHERS_DESCRIPTION)
-        );
     }
 
     #[test]
@@ -1055,25 +1063,6 @@ mod tests {
         assert!(app.kept_mtx.contains("foot_prints"));
         click(&mut app);
         assert!(app.kept_mtx.is_empty());
-    }
-
-    #[test]
-    fn mtx_description_fits_the_reserved_height() {
-        let ctx = egui::Context::default();
-        theme::install_fonts(&ctx);
-        let mut bottoms = [0.0; 2];
-        for (bottom, text) in bottoms
-            .iter_mut()
-            .zip([EFFECTS_OTHERS_DESCRIPTION, MTX_DESCRIPTION])
-        {
-            ctx.run_ui(egui::RawInput::default(), |ui| {
-                ui.set_width(640.0);
-                draw_effects_tab_description(ui, text);
-                *bottom = ui.cursor().top();
-            })
-            .drop_without_applying_deltas();
-        }
-        assert_eq!(bottoms[0], bottoms[1]);
     }
 
     #[test]

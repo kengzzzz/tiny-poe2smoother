@@ -146,31 +146,31 @@ pub fn all_patches() -> &'static [PatchInfo] {
         PatchInfo {
             id: PatchId::Camera,
             name: "camera",
-            title: "Camera",
+            title: "Zoom out farther",
             description: "Set a farther default zoom and remove scripted camera zoom and pans.",
         },
         PatchInfo {
             id: PatchId::Minimap,
             name: "minimap",
-            title: "Minimap",
+            title: "Reveal the minimap",
             description: "Reveal unexplored minimap terrain and restyle the map overlay.",
         },
         PatchInfo {
             id: PatchId::AtlasFog,
             name: "atlas-fog",
-            title: "Atlas fog",
+            title: "Remove Atlas fog",
             description: "Remove the Atlas fog of war.",
         },
         PatchInfo {
             id: PatchId::Atmosphere,
             name: "atmosphere",
-            title: "Atmosphere",
+            title: "Remove fog and weather",
             description: "Remove fog, weather, and ambient particles from zones.",
         },
         PatchInfo {
             id: PatchId::Shadow,
             name: "shadow",
-            title: "Shadows",
+            title: "Remove shadows",
             description: "Turn off shadow casting.",
         },
         PatchInfo {
@@ -182,73 +182,73 @@ pub fn all_patches() -> &'static [PatchInfo] {
         PatchInfo {
             id: PatchId::PostProcess,
             name: "post-process",
-            title: "Screen filters",
-            description: "Turn off full-screen post-processing filters.",
+            title: "Remove screen filters",
+            description: "Turn off full-screen filters drawn over the game.",
         },
         PatchInfo {
             id: PatchId::BlackScreen,
             name: "black-screen",
-            title: "Black screen",
+            title: "Hide the world",
             description: "Stop drawing the world. UI, item labels, health bars, and the minimap stay.",
         },
         PatchInfo {
             id: PatchId::Effects,
             name: "effects",
-            title: "Effects",
+            title: "Reduce skill and monster effects",
             description: "Strip nonessential skill and monster effects.",
         },
         PatchInfo {
             id: PatchId::Particles,
             name: "particles",
-            title: "Particles",
-            description: "Remove particle effects, including your own skills.",
+            title: "Remove all particles",
+            description: "Remove every particle effect, including your own skills.",
         },
         PatchInfo {
             id: PatchId::Delirium,
             name: "delirium",
-            title: "Delirium",
+            title: "Remove Delirium fog",
             description: "Remove the Delirium fog and its props.",
         },
         PatchInfo {
             id: PatchId::MtxSoft,
             name: "mtx-soft",
-            title: "MTX effects",
+            title: "Remove MTX effects",
             description: "Remove microtransaction effects and particles, plus some unique item visuals.",
         },
         PatchInfo {
             id: PatchId::DisableSounds,
             name: "disable-sounds",
-            title: "All effect sounds",
-            description: "Silence skill, monster, and environment effect sounds.",
+            title: "Mute all effect sounds",
+            description: "Silence skill, monster, and environment effect sounds. Music and voices stay.",
         },
         PatchInfo {
             id: PatchId::SkillSounds,
             name: "skill-sounds",
-            title: "Skill sounds",
+            title: "Mute skill sounds",
             description: "Silence skill effect sounds only.",
         },
         PatchInfo {
             id: PatchId::MonsterSounds,
             name: "monster-sounds",
-            title: "Monster sounds",
+            title: "Mute monster sounds",
             description: "Silence monster sounds only.",
         },
         PatchInfo {
             id: PatchId::ColorMods,
             name: "color-mods",
-            title: "Color mods",
+            title: "Color mod text",
             description: "Color chosen modifier text on waystones, items, and tablets.",
         },
         PatchInfo {
             id: PatchId::CompactModLines,
             name: "compact-mod-lines",
-            title: "Compact mod lines",
+            title: "Shorter mod lines",
             description: "Shorten the affix and tier lines on Alt tooltips. English client only.",
         },
         PatchInfo {
             id: PatchId::MonsterHpBar,
             name: "monster-hp-bar",
-            title: "Monster health bars",
+            title: "Always show monster health bars",
             description: "Always show monster health bars.",
         },
     ]
@@ -279,12 +279,12 @@ const ATMOSPHERE_OPTIONS: &[PatchOption] = &[
     on("clouds", "Clouds", "Cloud cover moving overhead."),
     on(
         "area",
-        "Ground & weather particles",
+        "Ground particles",
         "Ground detail and weather that follows the player.",
     ),
     on(
         "effect_spawner",
-        "Ambient effects",
+        "Embers and souls",
         "Embers, souls, and other effects a zone keeps spawning.",
     ),
 ];
@@ -292,12 +292,12 @@ const ATMOSPHERE_OPTIONS: &[PatchOption] = &[
 const LIGHT_OPTIONS: &[PatchOption] = &[
     on(
         "directional_light",
-        "Brighter dark areas",
+        "Brighten dark areas",
         "Uses the game's default sun in every area, which lights up dark places.",
     ),
     on(
         "player_light",
-        "Player light",
+        "Player glow",
         "The glow that follows your character.",
     ),
     on(
@@ -307,26 +307,22 @@ const LIGHT_OPTIONS: &[PatchOption] = &[
     ),
     on(
         "global_illumination",
-        "Global illumination",
+        "Bounced light",
         "Ambient occlusion and bounced light.",
     ),
 ];
 
 const POST_PROCESS_OPTIONS: &[PatchOption] = &[
-    on("vignette", "Vignette", "Darkened screen edges."),
-    on(
-        "depth_of_field",
-        "Depth of field",
-        "Background and foreground blur.",
-    ),
+    on("vignette", "Dark edges", "Darkened screen edges."),
+    on("depth_of_field", "Blur", "Background and foreground blur."),
     on(
         "desaturation",
-        "Desaturation",
+        "Grey screen",
         "The screen washing out when chilled or on low life.",
     ),
     on(
         "bloom",
-        "Bloom",
+        "Glow",
         "Glow that bright pixels bleed onto their surroundings.",
     ),
 ];
@@ -334,19 +330,19 @@ const POST_PROCESS_OPTIONS: &[PatchOption] = &[
 const COMPACT_MOD_LINES_OPTIONS: &[PatchOption] = &[
     on(
         "affix",
-        "Prefix and suffix",
+        "Prefix as P",
         "\"Prefix Modifier\" becomes \"P\", \"Suffix Modifier\" becomes \"S\".",
     ),
     on(
         "tier",
-        "Tier and level",
+        "Tier as T2 L45",
         "\"(Tier: 2, Lvl: 45)\" becomes \"T2 L45\".",
     ),
 ];
 
 const MTX_OPTIONS: &[PatchOption] = &[PatchOption {
     key: "town_portals",
-    label: "Include town portals",
+    label: "Town portals",
     description: "Also strip portal MTX. Off keeps portals visible.",
     default: false,
     extra: true,

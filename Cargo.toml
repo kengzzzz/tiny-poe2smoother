@@ -42,6 +42,9 @@ rfd = "0.17.2"
 [build-dependencies]
 cc = { version = "1.10.0", features = ["parallel"] }
 
+[dev-dependencies]
+egui_kittest = { version = "0.37.0", features = ["eframe"] }
+
 [lints.rust]
 non_ascii_idents = "forbid"
 future_incompatible = { level = "deny", priority = -1 }

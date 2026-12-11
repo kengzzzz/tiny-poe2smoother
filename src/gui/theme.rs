@@ -17,8 +17,9 @@ pub mod palette {
     pub const ACCENT_ACTIVE: Color32 = Color32::from_rgb(13, 148, 136);
 
     pub const TEXT: Color32 = Color32::from_rgb(230, 237, 247);
+    pub const TEXT_SOFT: Color32 = Color32::from_rgb(196, 206, 220);
     pub const TEXT_MUTED: Color32 = Color32::from_rgb(148, 163, 184);
-    pub const TEXT_FAINT: Color32 = Color32::from_rgb(100, 112, 131);
+    pub const TEXT_FAINT: Color32 = Color32::from_rgb(138, 151, 171);
     pub const TEXT_ON_ACCENT: Color32 = Color32::from_rgb(6, 24, 22);
 
     pub const SUCCESS: Color32 = Color32::from_rgb(52, 211, 153);

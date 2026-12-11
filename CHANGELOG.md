@@ -3,8 +3,14 @@
 ## Unreleased
 
 ### Changes
-- Lighting: the Sun & moon option is now called "Brighter dark areas". It never turned the sun off. It uses the game's default sun, which makes dark areas like Clearfell Encampment brighter.
-- Bloom moved from Atmosphere to Screen filters and now removes bloom in every area. Before, it only did something in a few hideouts and login screens. Your saved setup still removes bloom if it did before, and leaves it if it didn't. If you used Bloom without Screen filters, Screen filters is now selected with only Bloom checked.
+- New layout. Settings are grouped by what you want: See clearly, Fewer effects, More FPS, Map and camera, Items and UI, and Sound. The search box in the sidebar finds any setting, even by its old name.
+- Clearer names, like "Remove fog and weather" for Atmosphere and "Hide the world" for Black screen.
+- Lighting is split in two. "Brighten dark areas" is under See clearly, and the rest is "Remove lighting extras" under More FPS.
+- Effects to keep, MTX to keep, and Mod colors open from the sidebar at any time. In the effects and MTX lists a checked box now means keep. Your saved choices stay the same.
+- Picking a preset says how many settings it turned on and marks them, with Undo.
+- The game folder moved to the header. Click Change to pick another.
+- Lighting: the Sun & moon option is now called "Brighten dark areas". It never turned the sun off. It uses the game's default sun, which makes dark areas like Clearfell Encampment brighter.
+- Bloom, now called Glow, moved to Remove screen filters and now removes bloom in every area. Before, it only did something in a few hideouts and login screens. Your saved setup still removes bloom if it did before, and leaves it if it didn't. If you used Bloom without screen filters, Remove screen filters is now on with only Glow checked.
 
 ### Fixes
 - Minimap: unexplored areas no longer turn blue when Reveal is set around 50%.

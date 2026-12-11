@@ -27,6 +27,8 @@ use tiny_poe2smoother::patches::{
 
 const PREFS_KEY: &str = "tiny-poe2smoother.gui.v1";
 const MTX_PREFIX: &str = "metadata/effects/microtransactions/";
+/// Fits 1280x800 with a taskbar.
+const DEFAULT_INNER_SIZE: [f32; 2] = [980.0, 680.0];
 const MIN_INNER_SIZE: [f32; 2] = [840.0, 620.0];
 /// Taskbar, title bar, and cascade offset.
 const SCREEN_MARGIN: f32 = 110.0;
@@ -37,8 +39,7 @@ fn main() -> eframe::Result {
     tiny_poe2smoother::init_tracing();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            // Fits 1280x800 with a taskbar.
-            .with_inner_size([980.0, 680.0])
+            .with_inner_size(DEFAULT_INNER_SIZE)
             .with_min_inner_size(MIN_INNER_SIZE)
             .with_icon(gui::icon::app_icon()),
         ..Default::default()
@@ -86,7 +87,10 @@ struct GuiApp {
     options: PatchOptions,
     zoom: f64,
     minimap: MinimapStyle,
-    active_category: usize,
+    active_group: usize,
+    settings_search: String,
+    editing_folder: bool,
+    preset_change: Option<PresetChange>,
     color_mods: Vec<ColorModEntry>,
     show_color_editor: bool,
     color_search: String,
@@ -199,6 +203,14 @@ struct MtxRow {
     hover: Arc<egui::RichText>,
 }
 
+struct PresetChange {
+    profile: usize,
+    text: String,
+    changes: gui::settings::Changes,
+    before_selected: HashSet<PatchId>,
+    before_options: PatchOptions,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct GuiPrefs {
     #[serde(default)]
@@ -210,8 +222,11 @@ struct GuiPrefs {
     zoom: f64,
     #[serde(default)]
     minimap: MinimapStyle,
-    #[serde(default)]
+    /// Read only, to open the matching group after an upgrade.
+    #[serde(default, skip_serializing)]
     active_category: usize,
+    #[serde(default)]
+    active_group: String,
     #[serde(default)]
     color_mods: Vec<ColorModEntry>,
     #[serde(default)]
@@ -243,7 +258,10 @@ impl Default for GuiApp {
             options: default_profile.options(),
             zoom: 2.4,
             minimap: MinimapStyle::DEFAULT,
-            active_category: 0,
+            active_group: 0,
+            settings_search: String::new(),
+            editing_folder: false,
+            preset_change: None,
             color_mods: default_color_mods(),
             show_color_editor: false,
             color_search: String::new(),
@@ -401,13 +419,17 @@ impl GuiApp {
         let mut options = prefs.options;
         let selected_patches =
             parse_saved_patches(&prefs.selected_patches, &mut options, prefs.version);
-        let (selected_patches, options) =
+        let (mut selected_patches, options) =
             if selected_patches.is_empty() && !prefs.selected_patches.is_empty() {
                 let defaults = Self::default();
                 (defaults.selected_patches, defaults.options)
             } else {
                 (selected_patches, options)
             };
+        // Both Lighting rows show off then, so a kept selection would be invisible.
+        if !options.any_enabled(PatchId::Light) {
+            selected_patches.remove(&PatchId::Light);
+        }
         // An empty list means no saved color config yet. Otherwise saved edits win.
         let color_mods = if prefs.color_mods.is_empty() {
             default_color_mods()
@@ -434,7 +456,8 @@ impl GuiApp {
             options,
             zoom: prefs.zoom.clamp(1.2, 2.4),
             minimap: prefs.minimap.clamped(),
-            active_category: prefs.active_category.min(gui::views::CATEGORIES.len() - 1),
+            active_group: gui::settings::group_index(&prefs.active_group)
+                .unwrap_or_else(|| gui::settings::group_for_old_category(prefs.active_category)),
             color_mods,
             effect_overrides,
             monster_overrides,
@@ -460,7 +483,11 @@ impl GuiApp {
             options: self.options.clone(),
             zoom: self.zoom,
             minimap: self.minimap,
-            active_category: self.active_category,
+            active_category: 0,
+            active_group: gui::settings::GROUPS
+                .get(self.active_group)
+                .map_or("", |group| group.key)
+                .to_string(),
             color_mods: self.color_mods.clone(),
             effect_skills: self.effect_skill_overrides(),
             monster_effects: self.monster_effect_overrides(),
@@ -507,6 +534,47 @@ impl GuiApp {
         self.options = profile.options();
     }
 
+    fn apply_preset(&mut self, index: usize) {
+        let profile = &all_profiles()[index];
+        let before_selected = self.selected_patches.clone();
+        let before_options = self.options.clone();
+        self.apply_profile(profile);
+        let changes = gui::settings::diff(
+            (&before_selected, &before_options),
+            (&self.selected_patches, &self.options),
+        );
+        let on = changes.turned_on;
+        let off = changes.turned_off;
+        let setting = |count| if count == 1 { "setting" } else { "settings" };
+        let text = match (on, off) {
+            (0, 0) => {
+                self.preset_change = None;
+                return;
+            }
+            (on, 0) => format!("{} turned on {on} {}", profile.title, setting(on)),
+            (0, off) => format!("{} turned off {off} {}", profile.title, setting(off)),
+            (on, off) => format!(
+                "{} turned on {on} {} and turned off {off}",
+                profile.title,
+                setting(on)
+            ),
+        };
+        self.preset_change = Some(PresetChange {
+            profile: index,
+            text,
+            changes,
+            before_selected,
+            before_options,
+        });
+    }
+
+    fn undo_preset(&mut self) {
+        if let Some(change) = self.preset_change.take() {
+            self.selected_patches = change.before_selected;
+            self.options = change.before_options;
+        }
+    }
+
     fn is_busy(&self) -> bool {
         self.task.is_some()
     }
@@ -538,13 +606,13 @@ impl GuiApp {
             && !self.color_mods.iter().any(|entry| entry.enabled)
         {
             return Err(
-                "Color mods is selected but no mods are enabled. Use Edit colors… to pick some."
+                "Color mod text is on but no mods are colored. Open Mod colors to pick some."
                     .to_string(),
             );
         }
         if patches.contains(&PatchId::MtxSoft) && self.every_mtx_kept() {
             return Err(
-                "MTX effects is selected but every effect is kept. Use Edit MTX… to check some."
+                "Remove MTX effects is on but every MTX is kept. Open MTX to keep and uncheck some."
                     .to_string(),
             );
         }
@@ -553,7 +621,7 @@ impl GuiApp {
             .find(|patch| !self.options.any_enabled(**patch))
         {
             return Err(format!(
-                "{} is selected but all of its options are off.",
+                "{} is on but all of its options are off.",
                 patch_info(*patch).title
             ));
         }
@@ -615,6 +683,7 @@ impl GuiApp {
     }
 
     fn spawn_apply(&mut self, request: PatchRequest) {
+        self.preset_change = None;
         let game_dir = request.game_dir.clone();
         // Refresh even on failure, which can leave a backup to Restore.
         self.spawn("Applying patches...", move || {
@@ -668,6 +737,7 @@ impl GuiApp {
             TaskResult::Status(result) => match result {
                 Ok(status) => {
                     self.apply_status(status);
+                    self.editing_folder = false;
                     self.set_message("Install detected.", MessageKind::Success);
                 }
                 Err(err) => self.set_message(err, MessageKind::Error),
@@ -766,6 +836,9 @@ impl GuiApp {
     }
 
     fn kept_original_mtx_count(&self) -> usize {
+        if self.kept_mtx.is_empty() {
+            return 0;
+        }
         self.listed_mtx_rows()
             .filter(|(_, row)| self.kept_mtx.contains(&row.folder))
             .count()
@@ -1121,6 +1194,9 @@ impl GuiApp {
 
     /// Runs every repaint, so it stays linear.
     fn kept_original_effect_skill_count(&self) -> usize {
+        if self.effect_overrides.is_empty() {
+            return 0;
+        }
         let catalog = self.effect_catalog.as_deref().unwrap_or(&[]);
         // A mixed row from stale prefs still renders some original visuals, so it counts.
         let catalog_kept = catalog
@@ -1350,7 +1426,7 @@ impl GuiApp {
     /// Folders unknown to both catalogs count under Skills.
     fn kept_original_other_effect_count(&self) -> usize {
         let catalog = self.other_catalog.as_deref().unwrap_or(&[]);
-        if catalog.is_empty() {
+        if catalog.is_empty() || self.effect_overrides.is_empty() {
             return 0;
         }
         catalog
@@ -1515,6 +1591,9 @@ impl GuiApp {
     /// Runs every repaint, so it stays linear. A row counts once, and uncataloged keys
     /// count once each.
     fn kept_original_monster_count(&self) -> usize {
+        if self.monster_overrides.is_empty() {
+            return 0;
+        }
         let catalog = self.monster_catalog.as_deref().unwrap_or(&[]);
         let catalog_kept = catalog
             .iter()
@@ -2000,12 +2079,54 @@ mod tests {
         let mut app = GuiApp::default();
         app.options.set(PatchId::Light, "player_light", false);
         app.minimap.reveal = 0.5;
-        app.active_category = 3;
+        app.active_group = 3;
         let restored = GuiApp::from_prefs(app.prefs());
         assert_eq!(restored.options, app.options);
         assert_eq!(restored.minimap, app.minimap);
-        assert_eq!(restored.active_category, 3);
+        assert_eq!(restored.active_group, 3);
         assert_eq!(restored.selected_patches, app.selected_patches);
+    }
+
+    #[test]
+    fn saved_lighting_with_every_option_off_loads_unselected() {
+        let mut options = PatchOptions::default();
+        for option in patch_options(PatchId::Light) {
+            options.set(PatchId::Light, option.key, false);
+        }
+        let app = GuiApp::from_prefs(GuiPrefs {
+            version: SAVED_SETTINGS_VERSION,
+            selected_patches: vec!["light".to_string(), "camera".to_string()],
+            options,
+            zoom: 2.4,
+            ..GuiPrefs::default()
+        });
+        assert!(!app.selected_patches.contains(&PatchId::Light));
+        assert!(app.selected_patches.contains(&PatchId::Camera));
+    }
+
+    #[test]
+    fn old_saved_category_opens_the_matching_group() {
+        let app = GuiApp::from_prefs(GuiPrefs {
+            active_category: 4,
+            zoom: 2.4,
+            ..GuiPrefs::default()
+        });
+        assert_eq!(gui::settings::GROUPS[app.active_group].key, "sound");
+        assert_eq!(app.prefs().active_group, "sound");
+    }
+
+    #[test]
+    fn preset_switch_reports_changes_and_undo_restores() {
+        let mut app = GuiApp::default();
+        let before_selected = app.selected_patches.clone();
+        let before_options = app.options.clone();
+        app.apply_preset(1);
+        let change = app.preset_change.as_ref().unwrap();
+        assert_eq!(change.text, "Balanced turned on 6 settings");
+        app.undo_preset();
+        assert!(app.preset_change.is_none());
+        assert_eq!(app.selected_patches, before_selected);
+        assert_eq!(app.options, before_options);
     }
 
     #[test]
@@ -2032,7 +2153,7 @@ mod tests {
             app.options.set(PatchId::PostProcess, key, false);
         }
         let err = app.patch_request().unwrap_err();
-        assert!(err.contains("Screen filters"), "{err}");
+        assert!(err.contains("Remove screen filters"), "{err}");
 
         app.options.set(PatchId::PostProcess, "vignette", true);
         let request = app.patch_request().unwrap();
@@ -2214,7 +2335,7 @@ mod tests {
         assert!(
             app.patch_request()
                 .unwrap_err()
-                .contains("every effect is kept")
+                .contains("every MTX is kept")
         );
 
         app.options.set(PatchId::MtxSoft, "town_portals", true);
