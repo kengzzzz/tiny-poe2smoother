@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.9.0 - 2026-12-11
 
 ### Changes
 - New layout. Settings are grouped by what you want: See clearly, Fewer effects, More FPS, Map and camera, Items and UI, and Sound. The search box in the sidebar finds any setting, even by its old name.

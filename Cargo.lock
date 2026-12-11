@@ -2925,7 +2925,7 @@ dependencies = [
 
 [[package]]
 name = "tiny-poe2smoother"
-version = "0.8.1"
+version = "0.9.0"
 dependencies = [
  "aho-corasick",
  "anyhow",
