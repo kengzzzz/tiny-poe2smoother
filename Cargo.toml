@@ -13,7 +13,7 @@ dirs = "7.0.0"
 memmap2 = "0.9.12"
 regex = "1.13.1"
 rayon = "1.12"
-serde = { version = "1.0.229", features = ["derive"] }
+serde = { version = "1.0.230", features = ["derive"] }
 sysinfo = { version = "0.39.6", default-features = false, features = ["system"] }
 tempfile = "3.27"
 tracing = "0.1.44"
