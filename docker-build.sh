@@ -81,6 +81,8 @@ export_binaries() {
             mkdir -p /tmp/linux-release
             cp "target/$TARGET/release/tiny-poe2smoother" /tmp/linux-release/poe2smoother
             chmod +x /tmp/linux-release/poe2smoother
+            cp LICENSE /tmp/linux-release/LICENSE
+            cp assets/fonts/OFL.txt /tmp/linux-release/OFL.txt
             cat > /tmp/linux-release/README.txt << 'READMEOF'
 poe2smoother Linux portable GUI
 
@@ -93,7 +95,7 @@ If your file manager or archive tool did not preserve executable permissions, ru
   chmod +x poe2smoother
   ./poe2smoother
 READMEOF
-            tar --owner=0 --group=0 --numeric-owner -czf /output/poe2smoother-linux-x86_64.tar.gz -C /tmp/linux-release poe2smoother README.txt
+            tar --owner=0 --group=0 --numeric-owner -czf /output/poe2smoother-linux-x86_64.tar.gz -C /tmp/linux-release poe2smoother README.txt LICENSE OFL.txt
             rm -rf /tmp/linux-release
             ;;
     esac

@@ -17,7 +17,8 @@ mod transform;
 pub use apply::compute_patch_set;
 pub use catalog::{
     PatchChange, PatchId, PatchInfo, PatchOption, PatchOptions, PatchParams, PatchSet, ProfileInfo,
-    all_patches, all_profiles, parse_patch, parse_saved_patches, patch_info, patch_options,
+    SAVED_SETTINGS_VERSION, all_patches, all_profiles, parse_patch, parse_saved_patches,
+    patch_info, patch_options,
 };
 pub use color_mods::{
     ColorModEntry, PRESET_COLORS, StatCatalogEntry, default_color_mods, display_stat_text,

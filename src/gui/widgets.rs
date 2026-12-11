@@ -80,62 +80,6 @@ pub fn status_pill(ui: &mut egui::Ui, text: &str, color: egui::Color32) {
         });
 }
 
-pub fn patch_row(
-    ui: &mut egui::Ui,
-    selected: &mut bool,
-    name: &str,
-    description: &str,
-) -> egui::Response {
-    let inner = ui.scope_builder(
-        egui::UiBuilder::new()
-            .id_salt(name)
-            .sense(egui::Sense::click()),
-        |ui| {
-            ui.set_min_width(ui.available_width());
-            let row_response = ui.response();
-            if row_response.contains_pointer() {
-                ui.painter().rect_filled(
-                    row_response.rect.expand2(egui::vec2(6.0, 3.0)),
-                    6.0,
-                    palette::BG_ELEVATED,
-                );
-            }
-            ui.horizontal(|ui| {
-                let checkbox_changed = ui.checkbox(selected, "").changed();
-                ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 2.0;
-                    // Selectable labels would swallow clicks meant for the row.
-                    ui.add(
-                        egui::Label::new(
-                            egui::RichText::new(name)
-                                .size(13.5)
-                                .family(theme::family_medium())
-                                .color(palette::TEXT),
-                        )
-                        .selectable(false),
-                    );
-                    ui.add(
-                        egui::Label::new(
-                            egui::RichText::new(description)
-                                .size(11.5)
-                                .color(palette::TEXT_MUTED),
-                        )
-                        .selectable(false),
-                    );
-                });
-                checkbox_changed
-            })
-            .inner
-        },
-    );
-    let checkbox_changed = inner.inner;
-    let response = inner.response;
-    if response.clicked() && !checkbox_changed {
-        *selected = !*selected;
-    }
-    response
-}
-
 pub fn color_swatch(ui: &mut egui::Ui, color: egui::Color32, selected: bool) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::click());
     let painter = ui.painter();
@@ -184,38 +128,11 @@ pub fn count_label(count: usize, noun: &str) -> String {
 }
 
 pub fn nav_item(ui: &mut egui::Ui, title: &str, count: usize, active: bool) -> egui::Response {
-    let height = 34.0;
-    let (rect, response) = ui.allocate_exact_size(
-        egui::vec2(ui.available_width(), height),
-        egui::Sense::click(),
-    );
+    let (rect, response) = nav_rect(ui, title, active, true);
     let painter = ui.painter();
-    if active {
-        painter.rect_filled(rect, 8.0, palette::BG_ELEVATED);
-        let bar = egui::Rect::from_min_size(
-            rect.left_top() + egui::vec2(0.0, 8.0),
-            egui::vec2(3.0, height - 16.0),
-        );
-        painter.rect_filled(bar, 2.0, palette::ACCENT);
-    } else if response.hovered() {
-        painter.rect_filled(rect, 8.0, tinted(palette::BG_ELEVATED, 140));
-    }
-    let text_color = if active {
-        palette::TEXT
-    } else {
-        palette::TEXT_MUTED
-    };
-    painter.text(
-        rect.left_center() + egui::vec2(14.0, 0.0),
-        egui::Align2::LEFT_CENTER,
-        title,
-        egui::FontId::new(13.5, theme::family_medium()),
-        text_color,
-    );
     if count > 0 {
-        let badge_text = count.to_string();
         let galley = painter.layout_no_wrap(
-            badge_text,
+            count.to_string(),
             egui::FontId::new(11.5, theme::family_semibold()),
             palette::TEXT_ON_ACCENT,
         );
@@ -233,32 +150,142 @@ pub fn nav_item(ui: &mut egui::Ui, title: &str, count: usize, active: bool) -> e
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
-pub fn segment(ui: &mut egui::Ui, text: &str, active: bool, enabled: bool) -> egui::Response {
-    let (fill, stroke, color) = if active {
-        (
-            tinted(palette::ACCENT, 34),
-            palette::ACCENT,
-            palette::ACCENT_HOVER,
-        )
-    } else {
-        (palette::BG_ELEVATED, palette::BORDER, palette::TEXT_MUTED)
-    };
-    let button = egui::Button::new(
-        egui::RichText::new(text)
-            .size(12.5)
-            .family(theme::family_medium())
-            .color(color),
-    )
-    .fill(fill)
-    .stroke(egui::Stroke::new(1.0, stroke))
-    .corner_radius(8)
-    .min_size(egui::vec2(96.0, 30.0));
-    if enabled {
-        ui.add(button)
-            .on_hover_cursor(egui::CursorIcon::PointingHand)
-    } else {
-        ui.add(button.sense(egui::Sense::hover()))
+/// A sidebar entry that opens a list, with a plain count instead of a badge.
+pub fn list_nav_item(
+    ui: &mut egui::Ui,
+    title: &str,
+    count: usize,
+    enabled: bool,
+) -> egui::Response {
+    let (rect, response) = nav_rect(ui, title, false, enabled);
+    if count > 0 {
+        ui.painter().text(
+            rect.right_center() - egui::vec2(12.0, 0.0),
+            egui::Align2::RIGHT_CENTER,
+            count.to_string(),
+            egui::FontId::new(12.0, theme::family_medium()),
+            palette::TEXT_FAINT,
+        );
     }
+    if enabled {
+        response.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        response
+    }
+}
+
+fn nav_rect(
+    ui: &mut egui::Ui,
+    title: &str,
+    active: bool,
+    enabled: bool,
+) -> (egui::Rect, egui::Response) {
+    let sense = if enabled {
+        egui::Sense::click()
+    } else {
+        egui::Sense::hover()
+    };
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 34.0), sense);
+    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, enabled, active, title));
+    let painter = ui.painter();
+    if active {
+        painter.rect_filled(rect, 8.0, palette::BG_ELEVATED);
+    } else if enabled && response.hovered() {
+        painter.rect_filled(rect, 8.0, tinted(palette::BG_ELEVATED, 140));
+    }
+    let color = if active {
+        palette::TEXT
+    } else if enabled {
+        palette::TEXT_SOFT
+    } else {
+        palette::TEXT_FAINT
+    };
+    let family = if active {
+        theme::family_medium()
+    } else {
+        egui::FontFamily::Proportional
+    };
+    painter.text(
+        rect.left_center() + egui::vec2(12.0, 0.0),
+        egui::Align2::LEFT_CENTER,
+        title,
+        egui::FontId::new(13.5, family),
+        color,
+    );
+    (rect, response)
+}
+
+/// A one-line notice with an action button. Returns true when the button is clicked.
+pub fn banner(ui: &mut egui::Ui, text: &str, tone: egui::Color32, action: Option<&str>) -> bool {
+    egui::Frame::new()
+        .fill(tinted(tone, 24))
+        .stroke(egui::Stroke::new(1.0, tinted(tone, 90)))
+        .corner_radius(10)
+        .inner_margin(egui::Margin {
+            left: 14,
+            right: 8,
+            top: 6,
+            bottom: 6,
+        })
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.add(egui::Label::new(egui::RichText::new(text).size(12.5).color(tone)).wrap());
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    action.is_some_and(|action| small_action(ui, action))
+                })
+                .inner
+            })
+            .inner
+        })
+        .inner
+}
+
+/// Marks what the last preset switch turned on.
+pub fn change_dot(ui: &mut egui::Ui) {
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(6.0, 6.0), egui::Sense::hover());
+    ui.painter()
+        .circle_filled(rect.center(), 3.0, palette::ACCENT_HOVER);
+    response.on_hover_text(CHANGE_DOT_HOVER);
+}
+
+const CHANGE_DOT_HOVER: &str = "Turned on by the preset";
+
+/// A checkbox that holds the change dot inside its own rect, so a wrapping row moves them
+/// to the next line together.
+pub fn marked_checkbox(
+    ui: &mut egui::Ui,
+    checked: &mut bool,
+    text: egui::RichText,
+    hover: &str,
+    marked: bool,
+) -> egui::Response {
+    if !marked {
+        return ui.checkbox(checked, text).on_hover_text(hover);
+    }
+    let dot = egui::Atom::custom(egui::IdSalt::new("change_dot"), egui::vec2(6.0, 6.0));
+    let response = ui.add(egui::Checkbox::new(checked, (text, dot)));
+    // The checkbox frame has no margin, so the last atom ends at the right edge.
+    ui.painter().circle_filled(
+        response.rect.right_center() - egui::vec2(3.0, 0.0),
+        3.0,
+        palette::ACCENT_HOVER,
+    );
+    response.on_hover_ui(|ui| {
+        ui.label(hover);
+        ui.label(theme::caption_text(CHANGE_DOT_HOVER));
+    })
+}
+
+/// A right-aligned row of dialog buttons. A plain right-to-left layout fills the height left
+/// in a dialog, and the dialog then keeps that height after its content shrinks.
+pub fn button_row<R>(ui: &mut egui::Ui, add_contents: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    ui.allocate_ui_with_layout(
+        egui::vec2(ui.available_width(), 0.0),
+        egui::Layout::right_to_left(egui::Align::Center),
+        add_contents,
+    )
+    .inner
 }
 
 pub fn indented<R>(ui: &mut egui::Ui, add_contents: impl FnOnce(&mut egui::Ui) -> R) -> R {
@@ -267,45 +294,4 @@ pub fn indented<R>(ui: &mut egui::Ui, add_contents: impl FnOnce(&mut egui::Ui) -
         ui.vertical(add_contents).inner
     })
     .inner
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn clicking_the_row_title_toggles_it() {
-        let ctx = egui::Context::default();
-        theme::install_fonts(&ctx);
-        let mut selected = false;
-        let frame = |events: Vec<egui::Event>, selected: &mut bool| {
-            let input = egui::RawInput {
-                events,
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(600.0, 200.0),
-                )),
-                ..Default::default()
-            };
-            let mut rect = egui::Rect::NOTHING;
-            ctx.run_ui(input, |ui| {
-                rect = patch_row(ui, selected, "Camera", "Set a farther default zoom.").rect;
-            })
-            .drop_without_applying_deltas();
-            rect
-        };
-
-        let rect = frame(Vec::new(), &mut selected);
-        let pos = rect.left_top() + egui::vec2(45.0, 8.0);
-        let button = |pressed| egui::Event::PointerButton {
-            pos,
-            button: egui::PointerButton::Primary,
-            pressed,
-            modifiers: egui::Modifiers::NONE,
-        };
-        frame(vec![egui::Event::PointerMoved(pos)], &mut selected);
-        frame(vec![button(true)], &mut selected);
-        frame(vec![button(false)], &mut selected);
-        assert!(selected);
-    }
 }

@@ -6,23 +6,23 @@ tiny-poe2smoother is a desktop app that turns down visual and sound effects in P
 
 ## Features
 
-Pick a profile or choose patches yourself. Patches with sub-options expand when checked, so you can keep the parts you like.
+Pick a preset or choose settings yourself. Settings are grouped by what you want, and the search box finds any of them by name. Settings with options let you keep the parts you like.
 
-| Area | Patches |
+| Group | Settings |
 | --- | --- |
-| Camera & Map | Camera zoom (1.2× to 2.4×), minimap reveal with custom colors, no Atlas fog of war |
-| Environment | Fog, rain, clouds, weather particles, bloom, shadows, lighting |
-| Screen | No vignette, depth of field, or chill and low life filters. Black screen mode that keeps the UI |
-| Effects | Fewer skill and monster effects, particles, and Delirium. No MTX effects, which also covers some unique item visuals |
-| Audio | Mute effect sounds, or only skill or monster sounds |
-| Interface | Colored mod text, compact Alt tooltips (English client), always visible health bars |
+| See clearly | No fog, rain, clouds, or weather particles. No dark edges, blur, glow, or chill and low life filters. Brighter dark areas. No Delirium fog |
+| Fewer effects | Fewer skill and monster effects. No MTX effects, which also covers some unique item visuals |
+| More FPS | No shadows, fewer lighting extras, no particles, and a mode that hides the world but keeps the UI |
+| Map and camera | Camera zoom (1.2× to 2.4×), minimap reveal with custom colors, no Atlas fog |
+| Items and UI | Colored mod text, shorter Alt tooltips (English client), always visible health bars |
+| Sound | Mute effect sounds, or only skill or monster sounds |
 
 Also:
 
-- Clarity, Balanced, and Performance profiles.
-- An effects editor to keep chosen skills and monsters looking original.
-- An MTX editor to choose which effects to remove and which to keep. Search by name or effect file, for example `twister`.
-- A color editor for mod text on waystones, items, and tablets. Search supports `fire|cold`, `"quoted phrases"`, and `!monster`.
+- Clarity, Balanced, and Performance presets. Picking one shows what it turned on, with Undo.
+- An effects list to keep chosen skills and monsters looking original.
+- An MTX list to choose which MTX to keep. Search by name or effect file, for example `twister`.
+- A mod colors list for mod text on waystones, items, and tablets. Search supports `fire|cold`, `"quoted phrases"`, and `!monster`.
 - Finds Steam and standalone installs, and remembers your settings.
 - Makes a backup before patching.
 
@@ -61,7 +61,7 @@ Then run `poe2smoother`.
 
 1. Close Path of Exile 2.
 2. Let the app find the game folder, or pick it with **Browse**.
-3. Pick a profile, or check patches in the categories on the left. Use **Edit colors…** or **Edit effects…** for finer control.
+3. Pick a preset, or check settings in the groups on the left. Use **Effects to keep**, **MTX to keep**, or **Mod colors** for finer control.
 4. Click **Apply** and confirm.
 5. Click **Restore** before you apply a different selection, and before you update or verify the game.
 
@@ -88,6 +88,6 @@ Linux builds need the GTK3, XCB, and Wayland development libraries. The [Dockerf
 
 ## Credits
 
-The GUI embeds the [Inter](https://github.com/rsms/inter) typeface, licensed under the [SIL Open Font License 1.1](assets/fonts/OFL.txt).
+The GUI embeds the [Inter](https://github.com/rsms/inter) typeface and one icon from [Noto Emoji](https://github.com/googlefonts/noto-emoji), both under the [SIL Open Font License 1.1](assets/fonts/OFL.txt).
 
 Oodle-compatible compression and decompression comes from [Powzix's ooz](https://github.com/powzix/ooz) (GPL-3). See [vendor/ooz/ATTRIBUTION](vendor/ooz/ATTRIBUTION).

@@ -1,0 +1,787 @@
+//! Whole-window layout checks at the real window sizes, read from the accessibility tree.
+
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, mpsc};
+
+use eframe::egui;
+use egui::accesskit::Role;
+use egui_kittest::Harness;
+use egui_kittest::kittest::{Queryable, by};
+use tiny_poe2smoother::app::{AppStatus, PatchState};
+use tiny_poe2smoother::install::InstallLayout;
+use tiny_poe2smoother::patches::{
+    EffectLevel, EffectSkillCatalogEntry, MinimapStyle, MtxCatalogEntry, PatchId, all_patches,
+};
+
+use super::settings::GROUPS;
+use super::theme;
+use crate::{
+    DEFAULT_INNER_SIZE, GuiApp, MIN_INNER_SIZE, effect_skill_catalog_rows, mtx_catalog_rows,
+};
+
+/// A folder that doesn't exist. A list load started by a click then fails at once, instead of
+/// searching this machine for a real install.
+const NO_GAME: &str = "missing-game-folder";
+const MIN: [f32; 2] = MIN_INNER_SIZE;
+const DEFAULT: [f32; 2] = DEFAULT_INNER_SIZE;
+const LARGE: [f32; 2] = [1280.0, 900.0];
+
+fn app() -> GuiApp {
+    let dir = Some(PathBuf::from(NO_GAME));
+    GuiApp {
+        initialized: true,
+        window_fitted: true,
+        game_dir_input: NO_GAME.to_string(),
+        stat_catalog_dir: dir.clone(),
+        effect_catalog_dir: dir.clone(),
+        other_catalog_dir: dir.clone(),
+        monster_catalog_dir: dir,
+        status: Some(AppStatus {
+            game_dir: PathBuf::from(NO_GAME),
+            index_path: PathBuf::new(),
+            index_display_path: String::new(),
+            install_layout: InstallLayout::ContentGgpk,
+            indexed_paths: 0,
+            backup_path: PathBuf::new(),
+            has_backup: false,
+            patch_state: PatchState::Clean,
+            backup_owner: None,
+            mtx_catalog: Vec::new(),
+        }),
+        ..GuiApp::default()
+    }
+}
+
+/// Lists normally load from game files, so tests that need them start with these.
+fn loaded_effect_lists(app: &mut GuiApp) {
+    app.effect_catalog = Some(Vec::new());
+    app.other_catalog = Some(Vec::new());
+    app.monster_catalog = Some(Vec::new());
+}
+
+fn harness(app: GuiApp, [width, height]: [f32; 2]) -> Harness<'static, GuiApp> {
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(width, height))
+        .with_accessibility_check(false)
+        .build_eframe(move |cc| {
+            theme::install_fonts(&cc.egui_ctx);
+            theme::install_style(&cc.egui_ctx);
+            app
+        });
+    harness.run_steps(6);
+    harness
+}
+
+fn rect(harness: &Harness<'_, GuiApp>, label: &str) -> egui::Rect {
+    harness.get_by_label(label).rect()
+}
+
+/// The sidebar search comes first, so the last text field is the open dialog's.
+fn dialog_search(harness: &Harness<'_, GuiApp>) -> egui::Rect {
+    harness
+        .get_all_by_role(Role::TextInput)
+        .last()
+        .expect("a dialog search field")
+        .rect()
+}
+
+fn same(a: f32, b: f32) -> bool {
+    (a - b).abs() < 1.0
+}
+
+#[test]
+fn nothing_runs_past_the_right_edge_at_min_size() {
+    let mut cases = Vec::new();
+    for (index, group) in GROUPS.iter().enumerate() {
+        let all_on = GuiApp {
+            active_group: index,
+            editing_folder: true,
+            selected_patches: all_patches().iter().map(|patch| patch.id).collect(),
+            ..app()
+        };
+        cases.push((format!("group {index}, everything on"), all_on));
+        for preset in [1, 2] {
+            let mut picked = GuiApp {
+                active_group: index,
+                ..app()
+            };
+            picked.apply_preset(preset);
+            cases.push((format!("group {index}, preset {preset}"), picked));
+        }
+        // Every option marked as changed by the preset, so each carries a dot.
+        let mut marked = GuiApp {
+            active_group: index,
+            ..app()
+        };
+        marked.apply_preset(1);
+        if let Some(change) = marked.preset_change.as_mut() {
+            change.changes.options_on = group
+                .settings
+                .iter()
+                .flat_map(|setting| {
+                    setting
+                        .sub_options()
+                        .map(|option| (setting.patch, option.key))
+                })
+                .collect();
+        }
+        cases.push((format!("group {index}, all marked"), marked));
+    }
+    cases.push((
+        "search".to_string(),
+        GuiApp {
+            settings_search: "e".to_string(),
+            ..app()
+        },
+    ));
+    cases.push((
+        "no install".to_string(),
+        GuiApp {
+            status: None,
+            ..app()
+        },
+    ));
+
+    let right = f64::from(MIN[0]) + 0.5;
+    let mut overflow = Vec::new();
+    for (name, case) in cases {
+        let harness = harness(case, MIN);
+        for node in harness.query_all(
+            by().predicate(move |node| node.bounding_box().is_some_and(|bounds| bounds.x1 > right)),
+        ) {
+            overflow.push(format!("{name}: {node:?}"));
+        }
+    }
+    assert!(overflow.is_empty(), "{overflow:#?}");
+}
+
+#[test]
+fn sidebar_scrolls_lists_clear_of_the_preset_picker_at_min_size() {
+    let mut harness = harness(
+        GuiApp {
+            editing_folder: true,
+            ..app()
+        },
+        MIN,
+    );
+    harness.get_by_label("Mod colors").scroll_to_me();
+    harness.run_steps(6);
+    assert!(rect(&harness, "Mod colors").bottom() <= rect(&harness, "Preset").top());
+    harness.get_by_label("Mod colors").click();
+    harness.run_steps(4);
+    assert!(harness.state().show_color_editor);
+}
+
+fn mtx_rows(app: &mut GuiApp) {
+    let entries: Vec<_> = (0..60)
+        .map(|index| MtxCatalogEntry {
+            folder: format!("mtx/folder{index}"),
+            display: format!("Effect {index}"),
+            context: "Skill".to_string(),
+            file_words: String::new(),
+        })
+        .collect();
+    app.mtx_catalog = mtx_catalog_rows(&entries);
+    if let Some(status) = app.status.as_mut() {
+        status.mtx_catalog = entries;
+    }
+}
+
+/// Opening with the patch off shows a Turn on banner. After Turn on, and after a reopen, the
+/// dialog must sit where it does when opened with the patch already on.
+fn assert_turn_on_keeps_the_frame(patch: PatchId, open: fn(&mut GuiApp), close: fn(&mut GuiApp)) {
+    let start = |on: bool| {
+        let mut app = app();
+        loaded_effect_lists(&mut app);
+        mtx_rows(&mut app);
+        if on {
+            app.selected_patches.insert(patch);
+        } else {
+            app.selected_patches.remove(&patch);
+        }
+        open(&mut app);
+        app
+    };
+    let frame = |harness: &Harness<'_, GuiApp>| {
+        (dialog_search(harness).top(), rect(harness, "Close").top())
+    };
+    let opened_on = frame(&harness(start(true), DEFAULT));
+
+    let mut harness = harness(start(false), DEFAULT);
+    harness.get_by_label("Turn on").click();
+    harness.run_steps(8);
+    assert!(harness.state().selected_patches.contains(&patch));
+    let after = frame(&harness);
+    close(harness.state_mut());
+    harness.run_steps(4);
+    open(harness.state_mut());
+    harness.run_steps(8);
+    let reopened = frame(&harness);
+
+    for (when, (search_top, close_top)) in [("after Turn on", after), ("after reopen", reopened)] {
+        assert!(
+            same(search_top, opened_on.0) && same(close_top, opened_on.1),
+            "{patch:?} {when}: search and Close at {search_top} and {close_top}, opened on at {opened_on:?}"
+        );
+    }
+}
+
+#[test]
+fn list_dialogs_keep_their_frame_after_turn_on() {
+    assert_turn_on_keeps_the_frame(
+        PatchId::MtxSoft,
+        |app| app.show_mtx_editor = true,
+        |app| app.show_mtx_editor = false,
+    );
+    assert_turn_on_keeps_the_frame(
+        PatchId::ColorMods,
+        |app| app.show_color_editor = true,
+        |app| app.show_color_editor = false,
+    );
+    assert_turn_on_keeps_the_frame(
+        PatchId::Effects,
+        |app| app.show_effects_editor = true,
+        |app| app.show_effects_editor = false,
+    );
+}
+
+#[test]
+fn apply_confirm_shrinks_after_a_long_title_list() {
+    let short = |app: &mut GuiApp| {
+        app.selected_patches = std::iter::once(PatchId::Camera).collect();
+        app.confirm_apply = true;
+    };
+    let gap = |harness: &Harness<'_, GuiApp>| {
+        rect(harness, "Cancel").top() - rect(harness, "Apply patches?").top()
+    };
+    let mut fresh = app();
+    short(&mut fresh);
+    let fresh_gap = gap(&harness(fresh, DEFAULT));
+
+    let mut harness = harness(
+        GuiApp {
+            selected_patches: all_patches().iter().map(|patch| patch.id).collect(),
+            confirm_apply: true,
+            ..app()
+        },
+        DEFAULT,
+    );
+    assert!(gap(&harness) > fresh_gap);
+    harness.get_by_label("Cancel").click();
+    harness.run_steps(4);
+    short(harness.state_mut());
+    harness.run_steps(8);
+    assert!(
+        same(gap(&harness), fresh_gap),
+        "{} against {fresh_gap}",
+        gap(&harness)
+    );
+}
+
+#[test]
+fn color_search_keeps_the_search_box_still() {
+    let mut harness = harness(
+        GuiApp {
+            show_color_editor: true,
+            ..app()
+        },
+        DEFAULT,
+    );
+    let start = dialog_search(&harness).top();
+    for search in ["speed", "zzzz"] {
+        harness.state_mut().color_search = search.to_string();
+        harness.run_steps(8);
+        assert!(
+            same(dialog_search(&harness).top(), start),
+            "after {search:?}"
+        );
+    }
+}
+
+#[test]
+fn effects_search_keeps_the_search_box_still_while_reducing_waits() {
+    let mut app = GuiApp {
+        show_effects_editor: true,
+        effect_catalog: Some(effect_skill_catalog_rows(vec![
+            EffectSkillCatalogEntry {
+                active_skill_id: "fireball".to_string(),
+                display: "Fireball".to_string(),
+                action_type: "Fireball".to_string(),
+                folders: vec!["spells/fireball".to_string()],
+            },
+            EffectSkillCatalogEntry {
+                active_skill_id: "torch".to_string(),
+                display: "Torch".to_string(),
+                action_type: "Torch".to_string(),
+                folders: vec!["misc/torch".to_string()],
+            },
+        ])),
+        other_catalog_error: Some("could not read".to_string()),
+        ..app()
+    };
+    app.effect_overrides
+        .insert("spells".to_string(), EffectLevel::Full);
+    let mut harness = harness(app, DEFAULT);
+    assert!(
+        harness
+            .query_by_label_contains("Reducing stays pending")
+            .is_some()
+    );
+    let start = dialog_search(&harness).top();
+    harness.state_mut().effects_search = "torch".to_string();
+    harness.run_steps(8);
+    assert!(
+        harness
+            .query_by_label_contains("Reducing stays pending")
+            .is_none()
+    );
+    assert!(same(dialog_search(&harness).top(), start));
+}
+
+#[test]
+fn effects_tabs_stay_put_while_a_list_loads_or_fails() {
+    let mut moved = Vec::new();
+    for size in [MIN, DEFAULT, LARGE] {
+        let mut loading = GuiApp {
+            show_effects_editor: true,
+            ..app()
+        };
+        loaded_effect_lists(&mut loading);
+        loading.monster_catalog = None;
+        let (_sender, receiver) = mpsc::channel();
+        loading.monster_catalog_task = Some(receiver);
+
+        let mut failed = GuiApp {
+            show_effects_editor: true,
+            ..app()
+        };
+        loaded_effect_lists(&mut failed);
+        failed.other_catalog = None;
+        failed.other_catalog_error = Some("could not read".to_string());
+        failed
+            .effect_overrides
+            .insert("spells".to_string(), EffectLevel::Full);
+
+        for (name, case) in [("loading", loading), ("failed", failed)] {
+            let mut harness = harness(case, size);
+            let start = rect(&harness, "Skills").top();
+            for tab in ["Monsters", "Skills", "Shared effects", "Skills"] {
+                harness.get_by_label(tab).click();
+                harness.run_steps(8);
+                let top = rect(&harness, "Skills").top();
+                if !same(top, start) {
+                    moved.push(format!("{name} at {size:?}, {tab}: {start} to {top}"));
+                }
+            }
+        }
+    }
+    assert!(moved.is_empty(), "{moved:#?}");
+}
+
+#[test]
+fn preset_popup_ignores_picks_while_busy() {
+    let mut harness = harness(app(), DEFAULT);
+    let before = harness.state().active_profile();
+    harness.get_by_role(Role::ComboBox).click();
+    harness.run_steps(4);
+    let (_sender, receiver) = mpsc::channel();
+    harness.state_mut().task = Some(receiver);
+    harness.run_steps(4);
+    harness.get_by_label("Performance").click();
+    harness.run_steps(4);
+    assert_eq!(harness.state().active_profile(), before);
+}
+
+#[test]
+fn marked_option_says_why_on_hover() {
+    let mut app = GuiApp {
+        active_group: 0,
+        ..app()
+    };
+    app.apply_preset(1);
+    let mut harness = harness(app, MIN);
+    harness.get_by_label("Embers and souls").hover();
+    harness.run_steps(30);
+    assert!(harness.query_by_label("Turned on by the preset").is_some());
+}
+
+fn minimap_open(edge: [f32; 4]) -> GuiApp {
+    let mut app = GuiApp {
+        active_group: GROUPS
+            .iter()
+            .position(|group| group.key == "map-camera")
+            .expect("map group"),
+        ..app()
+    };
+    app.selected_patches.insert(PatchId::Minimap);
+    app.minimap.edge = edge;
+    app
+}
+
+#[test]
+fn drawing_the_minimap_keeps_saved_colors() {
+    let walkable = [0.2, 0.4, 1.0, 0.0];
+    for (edge, brightness) in [
+        ([1.0, 0.5, 0.0, 0.0], "0%"),
+        ([0.2, 0.6, 1.0, 0.37], "444%"),
+    ] {
+        let mut app = minimap_open(edge);
+        app.minimap.walkable = walkable;
+        let harness = harness(app, MIN);
+        assert_eq!(harness.state().minimap.edge, edge);
+        assert_eq!(harness.state().minimap.walkable, walkable);
+        assert!(harness.query_by_label("Wall color").is_some());
+        assert!(harness.query_by_label(brightness).is_some(), "{brightness}");
+    }
+}
+
+/// The harness panics on a glyph no installed font has.
+#[test]
+fn minimap_color_pickers_draw_every_glyph() {
+    for button in ["Color", "Wall color"] {
+        let mut harness = harness(minimap_open(MinimapStyle::DEFAULT.edge), DEFAULT);
+        harness.get_by_label(button).click();
+        harness.run_steps(4);
+        assert!(harness.query_by_label("\u{1F4CB}").is_some(), "{button}");
+    }
+}
+
+#[test]
+fn minimap_reset_stays_put_while_wall_brightness_changes() {
+    let lefts: Vec<f32> = [0.0, 0.003, 0.03, 0.1, 0.37, 1.0]
+        .into_iter()
+        .map(|alpha| {
+            rect(
+                &harness(minimap_open([1.0, 0.216, 0.0, alpha]), MIN),
+                "Reset",
+            )
+            .left()
+        })
+        .collect();
+    assert!(lefts.iter().all(|&left| same(left, lefts[0])), "{lefts:?}");
+}
+
+#[test]
+fn opening_minimap_pickers_keeps_saved_colors() {
+    let gray = [0.12345, 0.12345, 0.12345, 0.4];
+    for button in ["Color", "Wall color"] {
+        let mut app = minimap_open(gray);
+        app.minimap.walkable = gray;
+        let mut harness = harness(app, DEFAULT);
+        harness.get_by_label(button).click();
+        harness.run_steps(4);
+        harness.key_press(egui::Key::Escape);
+        harness.run_steps(4);
+        assert_eq!(harness.state().minimap.walkable, gray, "{button}");
+        assert_eq!(harness.state().minimap.edge, gray, "{button}");
+    }
+}
+
+#[test]
+fn arrow_keys_step_a_wall_brightness_above_the_slider_range() {
+    let mut harness = harness(minimap_open([1.0, 1.0, 1.0, 0.37]), DEFAULT);
+    harness
+        .get_all_by_role(Role::Slider)
+        .last()
+        .expect("wall brightness slider")
+        .focus();
+    harness.run_steps(2);
+    harness.key_press(egui::Key::ArrowRight);
+    harness.run_steps(2);
+    assert!(harness.query_by_label("445%").is_some());
+}
+
+#[test]
+fn minimap_pickers_close_when_the_patch_turns_off() {
+    for button in ["Color", "Wall color"] {
+        let mut harness = harness(minimap_open(MinimapStyle::DEFAULT.edge), DEFAULT);
+        harness.get_by_label(button).click();
+        harness.run_steps(4);
+        assert!(harness.query_by_label("\u{1F4CB}").is_some(), "{button}");
+        harness
+            .state_mut()
+            .selected_patches
+            .remove(&PatchId::Minimap);
+        harness.run_steps(4);
+        assert!(harness.query_by_label("\u{1F4CB}").is_none(), "{button}");
+    }
+}
+
+/// One eframe update on a 1280x800 monitor. `Placed` adds the outer rect, and `Minimized`
+/// is a logic-only update.
+#[derive(Clone, Copy)]
+enum Step {
+    Frame(egui::Vec2, f32),
+    TwoPasses(egui::Vec2, f32),
+    Placed(egui::Vec2, egui::Rect),
+    Maximized(egui::Vec2),
+    Minimized,
+}
+
+/// Like egui-winit, it turns the window's pixels into points with the zoom from before the frame.
+/// Returns the commands and whether eframe would draw another frame without input.
+fn run_step(
+    ctx: &egui::Context,
+    app: &mut GuiApp,
+    frame: &mut eframe::Frame,
+    step: Step,
+) -> (Vec<egui::ViewportCommand>, bool) {
+    use eframe::App as _;
+    let (window, scale, two_passes, outer) = match step {
+        Step::Frame(window, scale) => (window, scale, false, None),
+        Step::Maximized(window) => (window, 1.0, false, None),
+        Step::TwoPasses(window, scale) => (window, scale, true, None),
+        Step::Placed(window, outer) => (window, 1.0, false, Some(outer)),
+        Step::Minimized => {
+            let mut input = egui::RawInput::default();
+            if let Some(viewport) = input.viewports.get_mut(&egui::ViewportId::ROOT) {
+                viewport.monitor_size = Some(egui::vec2(1280.0, 800.0));
+                viewport.minimized = Some(true);
+            }
+            let output = ctx.run_logic(&input, |ctx| app.logic(ctx, frame));
+            return (
+                output.viewport_commands.into_values().flatten().collect(),
+                false,
+            );
+        }
+    };
+    let pixels_per_point = ctx.zoom_factor() * scale;
+    let mut input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            window / pixels_per_point,
+        )),
+        ..Default::default()
+    };
+    if let Some(viewport) = input.viewports.get_mut(&egui::ViewportId::ROOT) {
+        viewport.native_pixels_per_point = Some(scale);
+        viewport.monitor_size = Some(egui::vec2(1280.0, 800.0) / pixels_per_point);
+        viewport.maximized = Some(matches!(step, Step::Maximized(_)));
+        viewport.outer_rect = outer.map(|outer| {
+            egui::Rect::from_min_max(outer.min / pixels_per_point, outer.max / pixels_per_point)
+        });
+    }
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let sink = Arc::clone(&requests);
+    ctx.set_request_repaint_callback(move |info| {
+        if info.delay.is_zero() {
+            sink.lock().unwrap().push(info.current_cumulative_pass_nr);
+        }
+    });
+    let output = ctx.run_ui(input, |ui| {
+        app.ui(ui, frame);
+        if two_passes && ui.ctx().current_pass_index() == 0 {
+            ui.ctx().request_discard("test");
+        }
+    });
+    let commands = output
+        .viewport_output
+        .get(&egui::ViewportId::ROOT)
+        .map(|viewport| viewport.commands.clone())
+        .unwrap_or_default();
+    output.drop_without_applying_deltas();
+    // eframe drops a request made more than one pass before the current pass.
+    let now = ctx.cumulative_pass_nr();
+    let repaint = requests
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|&pass| now == pass || now == pass + 1);
+    (commands, repaint)
+}
+
+/// A size command with the step that sent it and the zoom egui-winit converts it with.
+#[derive(Debug, PartialEq)]
+enum Sized {
+    Min(usize, egui::Vec2, u32),
+    Inner(usize, egui::Vec2, u32),
+    Outer(usize, egui::Pos2, u32),
+}
+
+fn size_commands(ctx: &egui::Context, app: &mut GuiApp, steps: &[Step]) -> Vec<Sized> {
+    let mut frame = eframe::Frame::_new_kittest();
+    let mut sized = Vec::new();
+    for (index, &step) in steps.iter().enumerate() {
+        for command in run_step(ctx, app, &mut frame, step).0 {
+            let zoom = ctx.zoom_factor().to_bits();
+            match command {
+                egui::ViewportCommand::MinInnerSize(size) => {
+                    sized.push(Sized::Min(index, size, zoom));
+                }
+                egui::ViewportCommand::InnerSize(size) => {
+                    sized.push(Sized::Inner(index, size, zoom));
+                }
+                egui::ViewportCommand::OuterPosition(position) => {
+                    sized.push(Sized::Outer(index, position, zoom));
+                }
+                _ => {}
+            }
+        }
+        if !matches!(step, Step::Minimized) {
+            let width = ctx.input(|input| input.viewport_rect().width());
+            assert!(width < 2000.0, "step {index}: screen width {width}");
+        }
+    }
+    sized
+}
+
+fn context_with_zoom(zoom: f32) -> egui::Context {
+    let ctx = egui::Context::default();
+    ctx.memory_mut(|memory| memory.options.zoom_factor = zoom);
+    theme::install_fonts(&ctx);
+    theme::install_style(&ctx);
+    ctx
+}
+
+const TALL: egui::Vec2 = egui::vec2(980.0, 760.0);
+const FITTED: egui::Vec2 = egui::vec2(980.0, 690.0);
+const ONE: u32 = 0x3f80_0000;
+
+fn unfitted() -> GuiApp {
+    GuiApp {
+        window_fitted: false,
+        ..app()
+    }
+}
+
+/// eframe creates the app before its first frame, unlike `Harness::build_eframe`.
+#[test]
+fn a_saved_zoom_resets_before_the_window_is_fitted() {
+    for saved_zoom in [1.2, 0.7, 1.0] {
+        let ctx = context_with_zoom(saved_zoom);
+        let sized = size_commands(&ctx, &mut unfitted(), &[Step::Frame(TALL, 1.0); 5]);
+        assert_eq!(ctx.zoom_factor().to_bits(), ONE);
+        let expected = if saved_zoom > 1.1 || saved_zoom < 0.9 {
+            vec![
+                Sized::Min(1, MIN_INNER_SIZE.into(), ONE),
+                Sized::Inner(2, FITTED, ONE),
+            ]
+        } else {
+            vec![
+                Sized::Min(0, MIN_INNER_SIZE.into(), ONE),
+                Sized::Inner(0, FITTED, ONE),
+            ]
+        };
+        assert_eq!(sized, expected, "zoom {saved_zoom}");
+    }
+}
+
+#[test]
+fn minimized_updates_pause_the_zoom_reset() {
+    let ctx = context_with_zoom(1.2);
+    let frame = Step::Frame(TALL, 1.0);
+    let steps = [frame, Step::Minimized, frame, Step::Minimized, frame, frame];
+    assert_eq!(
+        size_commands(&ctx, &mut unfitted(), &steps),
+        vec![
+            Sized::Min(2, MIN_INNER_SIZE.into(), ONE),
+            Sized::Inner(4, FITTED, ONE),
+        ]
+    );
+}
+
+#[test]
+fn a_second_layout_pass_does_not_fit_on_the_mixed_frame() {
+    let ctx = context_with_zoom(1.2);
+    let steps = [
+        Step::Frame(TALL, 1.0),
+        Step::TwoPasses(TALL, 1.0),
+        Step::Frame(TALL, 1.0),
+    ];
+    assert_eq!(
+        size_commands(&ctx, &mut unfitted(), &steps),
+        vec![
+            Sized::Min(1, MIN_INNER_SIZE.into(), ONE),
+            Sized::Inner(2, FITTED, ONE),
+        ]
+    );
+}
+
+#[test]
+fn the_minimum_follows_the_display_scale() {
+    let window = egui::vec2(980.0, 680.0);
+    let steps = [
+        Step::Frame(window, 1.0),
+        Step::Frame(window, 1.0),
+        Step::Frame(window, 1.0),
+        Step::Frame(window, 1.5),
+        Step::Frame(window, 1.5),
+    ];
+    let after_reset = size_commands(&context_with_zoom(1.2), &mut app(), &steps);
+    assert_eq!(
+        after_reset,
+        vec![
+            Sized::Min(1, MIN_INNER_SIZE.into(), ONE),
+            Sized::Min(3, MIN_INNER_SIZE.into(), ONE),
+        ]
+    );
+    let fresh = size_commands(&context_with_zoom(1.0), &mut app(), &steps);
+    assert_eq!(
+        fresh,
+        vec![
+            Sized::Min(0, MIN_INNER_SIZE.into(), ONE),
+            Sized::Min(3, MIN_INNER_SIZE.into(), ONE),
+        ]
+    );
+}
+
+#[test]
+fn a_tall_window_shrinks_and_moves_above_the_taskbar() {
+    let outer = egui::Rect::from_min_size(egui::pos2(100.0, 60.0), TALL + egui::vec2(16.0, 40.0));
+    assert_eq!(
+        size_commands(
+            &context_with_zoom(1.0),
+            &mut unfitted(),
+            &[Step::Placed(TALL, outer)]
+        ),
+        vec![
+            Sized::Min(0, MIN_INNER_SIZE.into(), ONE),
+            Sized::Inner(0, FITTED, ONE),
+            Sized::Outer(0, egui::pos2(100.0, 14.0), ONE),
+        ]
+    );
+}
+
+#[test]
+fn window_fit_waits_for_a_real_frame() {
+    let ctx = context_with_zoom(1.0);
+    let mut app = unfitted();
+    let sized = size_commands(&ctx, &mut app, &[Step::Minimized]);
+    assert!(sized.is_empty() && !app.window_fitted);
+    let sized = size_commands(&ctx, &mut app, &[Step::Frame(TALL, 1.0)]);
+    assert_eq!(
+        sized,
+        vec![
+            Sized::Min(0, MIN_INNER_SIZE.into(), ONE),
+            Sized::Inner(0, FITTED, ONE),
+        ]
+    );
+    assert!(app.window_fitted);
+}
+
+/// Resizing would un-maximize it, and a later fit could resize a snapped or tiled window.
+#[test]
+fn a_maximized_start_is_never_resized() {
+    let steps = [Step::Maximized(TALL), Step::Frame(TALL, 1.0)];
+    let mut app = unfitted();
+    assert_eq!(
+        size_commands(&context_with_zoom(1.0), &mut app, &steps),
+        vec![Sized::Min(0, MIN_INNER_SIZE.into(), ONE)]
+    );
+    assert!(app.window_fitted);
+}
+
+#[test]
+fn frames_keep_coming_until_the_window_is_fitted() {
+    let ctx = context_with_zoom(1.2);
+    let mut app = unfitted();
+    let mut frame = eframe::Frame::_new_kittest();
+    for index in 0..3 {
+        let (commands, repaint) = run_step(&ctx, &mut app, &mut frame, Step::TwoPasses(TALL, 1.0));
+        let fitted = commands
+            .iter()
+            .any(|command| matches!(command, egui::ViewportCommand::InnerSize(_)));
+        assert_eq!(fitted, index == 2, "frame {index}");
+        assert!(fitted || repaint, "frame {index} asked for no next frame");
+    }
+}

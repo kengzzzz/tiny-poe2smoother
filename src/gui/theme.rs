@@ -17,8 +17,9 @@ pub mod palette {
     pub const ACCENT_ACTIVE: Color32 = Color32::from_rgb(13, 148, 136);
 
     pub const TEXT: Color32 = Color32::from_rgb(230, 237, 247);
+    pub const TEXT_SOFT: Color32 = Color32::from_rgb(196, 206, 220);
     pub const TEXT_MUTED: Color32 = Color32::from_rgb(148, 163, 184);
-    pub const TEXT_FAINT: Color32 = Color32::from_rgb(100, 112, 131);
+    pub const TEXT_FAINT: Color32 = Color32::from_rgb(138, 151, 171);
     pub const TEXT_ON_ACCENT: Color32 = Color32::from_rgb(6, 24, 22);
 
     pub const SUCCESS: Color32 = Color32::from_rgb(52, 211, 153);
@@ -61,13 +62,27 @@ pub fn install_fonts(ctx: &egui::Context) {
             "../../assets/fonts/Inter-SemiBold.ttf"
         ))),
     );
+    // egui 0.37 ships no emoji font. This subset holds only the color picker's copy button
+    // glyph, at the scale egui uses for Noto Emoji.
+    fonts.font_data.insert(
+        "noto-emoji".into(),
+        Arc::new(
+            FontData::from_static(include_bytes!("../../assets/fonts/NotoEmoji-Subset.ttf")).tweak(
+                egui::FontTweak {
+                    scale: 0.81,
+                    ..Default::default()
+                },
+            ),
+        ),
+    );
 
     // Inter first. egui defaults stay as fallbacks for emoji and symbols.
-    fonts
+    let proportional = fonts
         .families
         .get_mut(&FontFamily::Proportional)
-        .expect("proportional family exists")
-        .insert(0, "inter".into());
+        .expect("proportional family exists");
+    proportional.insert(0, "inter".into());
+    proportional.push("noto-emoji".into());
     fonts.families.insert(
         FontFamily::Name(FAMILY_MEDIUM.into()),
         vec![FAMILY_MEDIUM.into(), "inter".into()],
@@ -171,6 +186,8 @@ pub fn install_style(ctx: &egui::Context) {
         FontId::new(12.5, FontFamily::Monospace),
     );
     ctx.set_global_style(style);
+
+    ctx.options_mut(|options| options.zoom_with_keyboard = false);
 }
 
 pub fn title_text(text: &str) -> egui::RichText {
@@ -209,5 +226,27 @@ mod tests {
         let style = ctx.global_style();
         assert!(style.visuals.dark_mode);
         assert_eq!(style.spacing.button_padding, egui::vec2(14.0, 7.0));
+    }
+
+    #[test]
+    fn zoom_keys_do_nothing() {
+        let ctx = egui::Context::default();
+        install_style(&ctx);
+        for key in [egui::Key::Plus, egui::Key::Equals, egui::Key::Plus] {
+            let input = egui::RawInput {
+                events: vec![egui::Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::COMMAND,
+                }],
+                ..Default::default()
+            };
+            ctx.run_ui(input, |_| {}).drop_without_applying_deltas();
+        }
+        ctx.run_ui(egui::RawInput::default(), |_| {})
+            .drop_without_applying_deltas();
+        assert_eq!(ctx.zoom_factor().to_bits(), 1.0_f32.to_bits());
     }
 }

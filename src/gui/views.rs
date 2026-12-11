@@ -1,65 +1,14 @@
 use eframe::egui;
 use tiny_poe2smoother::app::{AppStatus, PatchState, repair_hint};
 use tiny_poe2smoother::install::{InstallLayout, display_path, is_game_running};
-use tiny_poe2smoother::patches::{MinimapStyle, PatchId, all_profiles, patch_info, patch_options};
+use tiny_poe2smoother::patches::{MinimapStyle, PatchId, all_profiles};
 
 use super::editors;
 use super::icon;
+use super::settings::{self, GROUPS, Setting};
 use super::theme::{self, palette};
-use super::widgets::{self, count_label, small_action};
+use super::widgets::{self, small_action};
 use crate::{GuiApp, MessageKind};
-
-pub struct Category {
-    pub title: &'static str,
-    pub description: &'static str,
-    pub patches: &'static [PatchId],
-}
-
-pub const CATEGORIES: &[Category] = &[
-    Category {
-        title: "Camera & Map",
-        description: "Camera distance, minimap reveal, and the Atlas.",
-        patches: &[PatchId::Camera, PatchId::Minimap, PatchId::AtlasFog],
-    },
-    Category {
-        title: "Environment",
-        description: "Weather, ambient particles, shadows, and lighting in zones.",
-        patches: &[PatchId::Atmosphere, PatchId::Shadow, PatchId::Light],
-    },
-    Category {
-        title: "Screen",
-        description: "Full-screen filters drawn over the world.",
-        patches: &[PatchId::PostProcess, PatchId::BlackScreen],
-    },
-    Category {
-        title: "Effects",
-        description: "Skill, monster, league, and microtransaction visuals.",
-        patches: &[
-            PatchId::Effects,
-            PatchId::Particles,
-            PatchId::Delirium,
-            PatchId::MtxSoft,
-        ],
-    },
-    Category {
-        title: "Audio",
-        description: "Effect sounds. Music and voices are not affected.",
-        patches: &[
-            PatchId::DisableSounds,
-            PatchId::SkillSounds,
-            PatchId::MonsterSounds,
-        ],
-    },
-    Category {
-        title: "Interface",
-        description: "Tooltips, item text, and health bars.",
-        patches: &[
-            PatchId::ColorMods,
-            PatchId::CompactModLines,
-            PatchId::MonsterHpBar,
-        ],
-    },
-];
 
 pub fn draw(app: &mut GuiApp, ui: &mut egui::Ui) {
     draw_header(app, ui);
@@ -76,7 +25,7 @@ pub fn draw(app: &mut GuiApp, ui: &mut egui::Ui) {
             egui::ScrollArea::vertical()
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
-                    ui.add_enabled_ui(!app.is_busy(), |ui| draw_category(app, ui));
+                    ui.add_enabled_ui(!app.is_busy(), |ui| draw_main(app, ui));
                 });
         });
 
@@ -90,32 +39,99 @@ fn draw_header(app: &mut GuiApp, ui: &mut egui::Ui) {
             egui::Frame::new()
                 .fill(palette::BG_CARD)
                 .stroke(egui::Stroke::new(1.0, palette::BORDER_FAINT))
-                .inner_margin(egui::Margin::symmetric(20, 14)),
+                .inner_margin(egui::Margin::symmetric(20, 12)),
         )
         .show(ui, |ui| {
             ui.horizontal(|ui| {
                 let (rect, _) =
-                    ui.allocate_exact_size(egui::vec2(28.0, 28.0), egui::Sense::hover());
+                    ui.allocate_exact_size(egui::vec2(26.0, 26.0), egui::Sense::hover());
                 icon::paint_logo_mark(ui.painter(), rect);
                 ui.add_space(2.0);
                 ui.label(theme::title_text("tiny-poe2smoother"));
                 ui.label(theme::caption_text(concat!("v", env!("CARGO_PKG_VERSION"))));
+                ui.add_space(12.0);
+                draw_install_chip(app, ui);
                 ui.with_layout(
                     egui::Layout::right_to_left(egui::Align::Center),
                     |ui| match &app.status {
                         Some(status) => {
                             let (text, color) = patch_state_pill(status.patch_state);
-                            widgets::status_pill(ui, text, color);
+                            let pill = ui.scope(|ui| widgets::status_pill(ui, text, color));
+                            if let Some((warning, _)) = install_warning(status) {
+                                pill.response.on_hover_text(warning);
+                            }
                         }
                         None => widgets::status_pill(ui, "No install", palette::WARNING),
                     },
                 );
             });
-            ui.add_space(10.0);
-            ui.add_enabled_ui(!app.is_busy(), |ui| {
-                draw_install_row(app, ui);
-                ui.add_space(12.0);
-                draw_profile_bar(app, ui);
+            if app.editing_folder || (app.status.is_none() && !app.is_busy()) {
+                ui.add_space(10.0);
+                ui.add_enabled_ui(!app.is_busy(), |ui| draw_install_row(app, ui));
+            }
+        });
+}
+
+fn draw_install_chip(app: &mut GuiApp, ui: &mut egui::Ui) {
+    egui::Frame::new()
+        .fill(palette::BG_ELEVATED)
+        .stroke(egui::Stroke::new(1.0, palette::BORDER))
+        .corner_radius(8)
+        .inner_margin(egui::Margin::symmetric(10, 5))
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            ui.horizontal(|ui| {
+                let Some(status) = &app.status else {
+                    let (text, color) = if app.is_busy() {
+                        ("Finding the game…", palette::TEXT_MUTED)
+                    } else {
+                        ("No install found", palette::WARNING)
+                    };
+                    ui.label(egui::RichText::new(text).size(12.0).color(color));
+                    return;
+                };
+                let layout = match status.install_layout {
+                    InstallLayout::LooseBundles => "Steam install",
+                    InstallLayout::ContentGgpk => "Standalone install",
+                };
+                let folder = status
+                    .game_dir
+                    .file_name()
+                    .map(|name| name.to_string_lossy())
+                    .unwrap_or_default();
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(format!("{layout}, {folder}"))
+                            .size(12.0)
+                            .color(palette::TEXT_MUTED),
+                    )
+                    .truncate(),
+                )
+                .on_hover_text(display_path(&status.game_dir));
+                let action = if app.editing_folder { "Done" } else { "Change" };
+                let clicked = ui
+                    .add_enabled(
+                        !app.is_busy(),
+                        egui::Button::new(
+                            egui::RichText::new(action)
+                                .size(12.0)
+                                .color(palette::ACCENT_HOVER),
+                        )
+                        .frame(false),
+                    )
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .clicked();
+                if !clicked {
+                    return;
+                }
+                // Apply reads the typed path, so a changed path is checked before the field hides.
+                let typed_new_path = app.editing_folder
+                    && app.game_dir_input.trim() != display_path(&status.game_dir);
+                if typed_new_path {
+                    app.spawn_status();
+                } else {
+                    app.editing_folder = !app.editing_folder;
+                }
             });
         });
 }
@@ -146,191 +162,388 @@ fn draw_install_row(app: &mut GuiApp, ui: &mut egui::Ui) {
             app.spawn_autodetect();
         }
     });
-    if let Some(status) = &app.status {
-        let (text, color) = install_summary(status);
-        ui.label(egui::RichText::new(text).size(11.5).color(color));
-    }
 }
 
-fn install_summary(status: &AppStatus) -> (String, egui::Color32) {
-    let layout = match status.install_layout {
-        InstallLayout::LooseBundles => "Steam install",
-        InstallLayout::ContentGgpk => "Standalone install",
-    };
+/// Only the states that need the player to act get a notice.
+fn install_warning(status: &AppStatus) -> Option<(String, egui::Color32)> {
     match status.patch_state {
-        PatchState::Clean => (
-            format!("{layout} · original game files"),
-            palette::TEXT_FAINT,
-        ),
-        PatchState::Patched => (
-            format!("{layout} · patched, backup ready to restore"),
-            palette::TEXT_FAINT,
-        ),
-        PatchState::StaleBackup => (
-            format!(
-                "{layout} · not patched, but an old backup is left over. Apply replaces it and Restore removes it"
-            ),
+        PatchState::Clean | PatchState::Patched => None,
+        PatchState::StaleBackup => Some((
+            "Not patched, but an old backup is left over. Apply replaces it and Restore removes it."
+                .to_string(),
             palette::WARNING,
-        ),
-        PatchState::PatchedMissingBackup => (
+        )),
+        PatchState::PatchedMissingBackup => Some((
             format!(
-                "{layout} · patched but the backup is missing. {}",
+                "Patched, but the backup is missing. {}",
                 repair_hint(status.install_layout)
             ),
             palette::ERROR,
-        ),
-        PatchState::OtherInstallBackup => (
+        )),
+        PatchState::OtherInstallBackup => Some((
             format!(
-                "{layout} · the backup belongs to {}. Restore that install first",
+                "The backup belongs to {}. Restore that install first.",
                 status
                     .backup_owner
                     .as_deref()
                     .map_or_else(|| "another install".to_string(), display_path)
             ),
             palette::WARNING,
-        ),
+        )),
     }
 }
 
-fn draw_profile_bar(app: &mut GuiApp, ui: &mut egui::Ui) {
-    let size = egui::vec2(ui.available_width(), 30.0);
-    ui.allocate_ui_with_layout(
-        size,
-        egui::Layout::left_to_right(egui::Align::Center),
-        |ui| {
-            ui.label(
-                egui::RichText::new("Profile")
-                    .size(12.0)
-                    .family(theme::family_medium())
-                    .color(palette::TEXT_FAINT),
-            );
-            ui.add_space(4.0);
-            let active = app.active_profile();
-            ui.spacing_mut().item_spacing.x = 6.0;
-            for (index, profile) in all_profiles().iter().enumerate() {
-                let response = widgets::segment(ui, profile.title, active == Some(index), true)
-                    .on_hover_text(profile.description);
-                if response.clicked() {
-                    app.apply_profile(profile);
-                }
-            }
-            widgets::segment(ui, "Custom", active.is_none(), false)
-                .on_hover_text("Your own selection. Pick a profile to replace it.");
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if small_action(ui, "Clear all") {
-                    app.selected_patches.clear();
-                }
-            });
-        },
-    );
-}
-
 fn draw_sidebar(app: &mut GuiApp, ui: &mut egui::Ui) {
-    egui::Panel::left("categories")
+    egui::Panel::left("groups")
         .resizable(false)
-        .exact_size(200.0)
+        .exact_size(220.0)
         .frame(
             egui::Frame::new()
                 .fill(palette::BG_APP)
                 .stroke(egui::Stroke::new(1.0, palette::BORDER_FAINT))
-                .inner_margin(egui::Margin::symmetric(12, 18)),
+                .inner_margin(egui::Margin::symmetric(12, 16)),
         )
         .show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 4.0;
-            for (index, category) in CATEGORIES.iter().enumerate() {
-                let count = category
-                    .patches
-                    .iter()
-                    .filter(|patch| app.selected_patches.contains(patch))
-                    .count();
-                if widgets::nav_item(ui, category.title, count, app.active_category == index)
-                    .clicked()
-                {
-                    app.active_category = index;
+            ui.spacing_mut().item_spacing.y = 3.0;
+            // Pinned first, so a short window scrolls the groups instead of overlapping them.
+            egui::Panel::bottom("preset")
+                .show_separator_line(false)
+                .frame(egui::Frame::new().inner_margin(egui::Margin {
+                    top: 8,
+                    ..egui::Margin::ZERO
+                }))
+                .show(ui, |ui| {
+                    ui.add_enabled_ui(!app.is_busy(), |ui| draw_preset_picker(app, ui));
+                });
+            // A floating bar shows only on hover, which would hide that the lists continue.
+            ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
+            egui::ScrollArea::vertical()
+                .id_salt("sidebar")
+                .auto_shrink([false, false])
+                .show(ui, |ui| draw_sidebar_items(app, ui));
+        });
+}
+
+fn draw_sidebar_items(app: &mut GuiApp, ui: &mut egui::Ui) {
+    draw_search_box(app, ui);
+    ui.add_space(10.0);
+    let searching = !app.settings_search.trim().is_empty();
+    for (index, group) in GROUPS.iter().enumerate() {
+        let count = settings::group_on_count(group, &app.selected_patches, &app.options);
+        let active = !searching && app.active_group == index;
+        if widgets::nav_item(ui, group.title, count, active).clicked() {
+            app.active_group = index;
+            app.settings_search.clear();
+        }
+    }
+    ui.add_space(8.0);
+    let (rect, _) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 1.0), egui::Sense::hover());
+    ui.painter().rect_filled(
+        rect.shrink2(egui::vec2(4.0, 0.0)),
+        0.0,
+        palette::BORDER_FAINT,
+    );
+    ui.add_space(8.0);
+    draw_list_items(app, ui);
+}
+
+fn draw_search_box(app: &mut GuiApp, ui: &mut egui::Ui) {
+    egui::Frame::new()
+        .fill(ui.visuals().extreme_bg_color)
+        .stroke(egui::Stroke::new(1.0, palette::BORDER))
+        .corner_radius(8)
+        .inner_margin(egui::Margin::symmetric(10, 6))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                let (rect, _) =
+                    ui.allocate_exact_size(egui::vec2(13.0, 13.0), egui::Sense::hover());
+                let stroke = egui::Stroke::new(1.6, palette::TEXT_MUTED);
+                let center = rect.center() - egui::vec2(1.5, 1.5);
+                ui.painter().circle_stroke(center, 4.5, stroke);
+                ui.painter()
+                    .line_segment([center + egui::vec2(3.3, 3.3), rect.right_bottom()], stroke);
+                let response = ui.add(
+                    egui::TextEdit::singleline(&mut app.settings_search)
+                        .id_salt("settings_search")
+                        .hint_text("Search")
+                        .frame(egui::Frame::NONE)
+                        .desired_width(f32::INFINITY)
+                        .margin(egui::Margin::ZERO),
+                );
+                if response.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Escape)) {
+                    app.settings_search.clear();
                 }
-            }
-            ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
-                let selected = app.selected_patches.len();
-                let noun = if selected == 1 { "patch" } else { "patches" };
-                ui.label(theme::caption_text(&format!("{selected} {noun} selected")));
             });
         });
 }
 
-fn draw_category(app: &mut GuiApp, ui: &mut egui::Ui) {
-    let category = &CATEGORIES[app.active_category.min(CATEGORIES.len() - 1)];
-    ui.label(theme::heading_text(category.title));
-    ui.label(theme::caption_text(category.description));
-    ui.add_space(12.0);
-    for &patch in category.patches {
-        widgets::card().show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
-            draw_patch(app, ui, patch);
-        });
-        ui.add_space(8.0);
+fn draw_list_items(app: &mut GuiApp, ui: &mut egui::Ui) {
+    let enabled = app.status.is_some() && !app.is_busy();
+    let lists = [
+        (
+            "Effects to keep",
+            app.kept_original_effect_skill_count()
+                + app.kept_original_monster_count()
+                + app.kept_original_other_effect_count(),
+        ),
+        ("MTX to keep", app.kept_original_mtx_count()),
+        (
+            "Mod colors",
+            app.color_mods.iter().filter(|entry| entry.enabled).count(),
+        ),
+    ];
+    for (index, (title, count)) in lists.into_iter().enumerate() {
+        let response = widgets::list_nav_item(ui, title, count, enabled);
+        let response = if enabled {
+            response
+        } else {
+            response.on_hover_text("Pick the game folder first.")
+        };
+        if response.clicked() {
+            match index {
+                0 => open_effects_list(app),
+                1 => app.show_mtx_editor = true,
+                _ => open_color_list(app),
+            }
+        }
     }
 }
 
-fn draw_patch(app: &mut GuiApp, ui: &mut egui::Ui, patch: PatchId) {
-    let info = patch_info(patch);
-    let mut selected = app.selected_patches.contains(&patch);
-    widgets::patch_row(ui, &mut selected, info.title, info.description);
-    if selected {
-        app.selected_patches.insert(patch);
+fn open_effects_list(app: &mut GuiApp) {
+    app.show_effects_editor = true;
+    app.ensure_active_effects_tab_loading();
+}
+
+fn open_color_list(app: &mut GuiApp) {
+    app.show_color_editor = true;
+    app.ensure_catalog_loading();
+}
+
+fn draw_preset_picker(app: &mut GuiApp, ui: &mut egui::Ui) {
+    let busy = app.is_busy();
+    let active = app.active_profile();
+    let mut picked = None;
+    ui.label(
+        egui::RichText::new("Preset")
+            .size(12.0)
+            .color(palette::TEXT_MUTED),
+    );
+    egui::ComboBox::from_id_salt("preset")
+        .selected_text(active.map_or("Custom", |index| all_profiles()[index].title))
+        .width(ui.available_width())
+        .show_ui(ui, |ui| {
+            // The popup is its own area, so a task started while it is open doesn't disable it.
+            if busy {
+                ui.disable();
+            }
+            for (index, profile) in all_profiles().iter().enumerate() {
+                if ui
+                    .selectable_label(active == Some(index), profile.title)
+                    .on_hover_text(profile.description)
+                    .clicked()
+                {
+                    picked = Some(index);
+                }
+            }
+        });
+    if let Some(index) = picked
+        && active != Some(index)
+        && !busy
+    {
+        app.apply_preset(index);
+    }
+}
+
+fn draw_main(app: &mut GuiApp, ui: &mut egui::Ui) {
+    if let Some((text, color)) = app.status.as_ref().and_then(install_warning) {
+        widgets::banner(ui, &text, color, None);
+        ui.add_space(12.0);
+    }
+    draw_preset_banner(app, ui);
+
+    let query = std::mem::take(&mut app.settings_search);
+    if query.trim().is_empty() {
+        let index = app.active_group.min(GROUPS.len() - 1);
+        ui.label(theme::heading_text(GROUPS[index].title));
+        ui.add_space(12.0);
+        draw_rows(app, ui, index, 0..GROUPS[index].settings.len());
     } else {
-        app.selected_patches.remove(&patch);
+        draw_search_results(app, ui, query.trim());
+    }
+    app.settings_search = query;
+}
+
+fn draw_preset_banner(app: &mut GuiApp, ui: &mut egui::Ui) {
+    let stale = app
+        .preset_change
+        .as_ref()
+        .is_some_and(|change| app.active_profile() != Some(change.profile));
+    if stale {
+        app.preset_change = None;
+    }
+    let Some(change) = &app.preset_change else {
+        return;
+    };
+    if widgets::banner(ui, &change.text, palette::ACCENT_HOVER, Some("Undo")) {
+        app.undo_preset();
+    }
+    ui.add_space(12.0);
+}
+
+fn draw_search_results(app: &mut GuiApp, ui: &mut egui::Ui, query: &str) {
+    let mut any = false;
+    for (index, group) in GROUPS.iter().enumerate() {
+        let mut rows = (0..group.settings.len())
+            .filter(|&row| group.settings[row].matches_search(query))
+            .peekable();
+        if rows.peek().is_none() {
+            continue;
+        }
+        any = true;
+        ui.label(
+            egui::RichText::new(group.title)
+                .size(13.0)
+                .family(theme::family_medium())
+                .color(palette::TEXT_MUTED),
+        );
+        ui.add_space(6.0);
+        draw_rows(app, ui, index, rows);
+        ui.add_space(16.0);
+    }
+    if !any {
+        ui.label(theme::caption_text("No settings match."));
+    }
+}
+
+fn draw_rows(app: &mut GuiApp, ui: &mut egui::Ui, group: usize, rows: impl Iterator<Item = usize>) {
+    widgets::card()
+        .inner_margin(egui::Margin::symmetric(16, 2))
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            for (position, row) in rows.enumerate() {
+                if position > 0 {
+                    let (rect, _) = ui.allocate_exact_size(
+                        egui::vec2(ui.available_width(), 1.0),
+                        egui::Sense::hover(),
+                    );
+                    ui.painter().rect_filled(rect, 0.0, palette::BORDER_FAINT);
+                }
+                draw_setting(app, ui, group, row);
+            }
+        });
+}
+
+fn draw_setting(app: &mut GuiApp, ui: &mut egui::Ui, group: usize, row: usize) {
+    let setting = &GROUPS[group].settings[row];
+    let included = setting.is_included(&app.selected_patches);
+    let marked = app
+        .preset_change
+        .as_ref()
+        .is_some_and(|change| change.changes.rows_on.contains(&(group, row)));
+    ui.add_space(10.0);
+    ui.horizontal(|ui| {
+        let mut on = included || setting.is_on(&app.selected_patches, &app.options);
+        let title = egui::RichText::new(setting.title())
+            .size(13.5)
+            .family(theme::family_medium())
+            .color(palette::TEXT);
+        let response = ui
+            .add_enabled(!included, egui::Checkbox::new(&mut on, title))
+            .on_hover_text(setting.hover())
+            .on_disabled_hover_text(setting.hover());
+        if response.changed() {
+            setting.set_on(on, &mut app.selected_patches, &mut app.options);
+        }
+        if marked {
+            widgets::change_dot(ui);
+        }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            draw_row_action(app, ui, setting, included);
+        });
+    });
+
+    let on = setting.is_on(&app.selected_patches, &app.options);
+    if setting.sub_options().next().is_some() {
+        ui.add_space(6.0);
+        ui.add_enabled_ui(on && !included, |ui| draw_sub_options(app, ui, setting));
+    }
+    match setting.patch {
+        PatchId::Camera => {
+            ui.add_enabled_ui(on, |ui| draw_zoom_row(app, ui));
+        }
+        PatchId::Minimap => {
+            ui.add_enabled_ui(on, |ui| draw_minimap_controls(app, ui));
+        }
+        _ => {}
+    }
+    ui.add_space(10.0);
+}
+
+fn draw_row_action(app: &mut GuiApp, ui: &mut egui::Ui, setting: &Setting, included: bool) {
+    if included {
+        ui.label(theme::caption_text("Included above"));
         return;
     }
-
-    draw_patch_options(app, ui, patch);
-    match patch {
-        PatchId::Camera => draw_zoom_row(app, ui),
-        PatchId::Minimap => draw_minimap_controls(app, ui),
-        PatchId::ColorMods => draw_color_mods_row(app, ui),
-        PatchId::Effects => draw_effects_row(app, ui),
-        PatchId::Particles if !app.selected_patches.contains(&PatchId::Effects) => {
-            draw_effects_row(app, ui);
+    let lists_enabled = app.status.is_some();
+    let open = |ui: &mut egui::Ui, text: &str| {
+        ui.add_enabled_ui(lists_enabled, |ui| small_action(ui, text))
+            .inner
+    };
+    match setting.patch {
+        PatchId::Effects => {
+            if open(ui, "Effects to keep") {
+                open_effects_list(app);
+            }
         }
-        PatchId::MtxSoft => draw_mtx_row(app, ui),
+        PatchId::MtxSoft => {
+            if open(ui, "MTX to keep") {
+                app.show_mtx_editor = true;
+            }
+            if setting.is_on(&app.selected_patches, &app.options) && app.every_mtx_kept() {
+                ui.label(
+                    egui::RichText::new("Every MTX is kept")
+                        .size(12.0)
+                        .color(palette::WARNING),
+                );
+            }
+        }
+        PatchId::ColorMods if open(ui, "Mod colors") => open_color_list(app),
         _ => {}
     }
 }
 
-fn draw_patch_options(app: &mut GuiApp, ui: &mut egui::Ui, patch: PatchId) {
-    let options = patch_options(patch);
-    if options.is_empty() {
-        return;
-    }
-    ui.add_space(4.0);
+fn draw_sub_options(app: &mut GuiApp, ui: &mut egui::Ui, setting: &Setting) {
+    let patch = setting.patch;
     widgets::indented(ui, |ui| {
         ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing.x = 14.0;
-            for option in options {
+            ui.spacing_mut().item_spacing.x = 16.0;
+            for option in setting.sub_options() {
                 let mut enabled = app.options.enabled(patch, option.key);
                 let label = egui::RichText::new(option.label)
                     .size(12.5)
-                    .color(palette::TEXT);
-                if ui
-                    .checkbox(&mut enabled, label)
-                    .on_hover_text(option.description)
-                    .changed()
-                {
-                    app.options.set(patch, option.key, enabled);
+                    .color(palette::TEXT_SOFT);
+                let marked = app
+                    .preset_change
+                    .as_ref()
+                    .is_some_and(|change| change.changes.options_on.contains(&(patch, option.key)));
+                let response =
+                    widgets::marked_checkbox(ui, &mut enabled, label, option.description, marked);
+                if response.changed() {
+                    setting.set_option(
+                        option.key,
+                        enabled,
+                        &mut app.selected_patches,
+                        &mut app.options,
+                    );
                 }
             }
         });
-        if !app.options.any_enabled(patch) {
-            ui.label(
-                egui::RichText::new("Turn on at least one option, or uncheck this patch.")
-                    .size(11.5)
-                    .color(palette::WARNING),
-            );
-        }
     });
 }
 
 fn draw_zoom_row(app: &mut GuiApp, ui: &mut egui::Ui) {
-    ui.add_space(4.0);
+    ui.add_space(6.0);
     widgets::indented(ui, |ui| {
         ui.horizontal(|ui| {
             control_label(ui, "Zoom");
@@ -339,18 +552,13 @@ fn draw_zoom_row(app: &mut GuiApp, ui: &mut egui::Ui) {
                     .step_by(0.1)
                     .show_value(false),
             );
-            ui.label(
-                egui::RichText::new(format!("{:.1}×", app.zoom))
-                    .size(12.5)
-                    .monospace()
-                    .color(palette::ACCENT),
-            );
+            value_label(ui, format!("{:.1}×", app.zoom));
         });
     });
 }
 
 fn draw_minimap_controls(app: &mut GuiApp, ui: &mut egui::Ui) {
-    ui.add_space(4.0);
+    ui.add_space(6.0);
     widgets::indented(ui, |ui| {
         ui.horizontal(|ui| {
             control_label(ui, "Reveal");
@@ -360,27 +568,185 @@ fn draw_minimap_controls(app: &mut GuiApp, ui: &mut egui::Ui) {
                     .show_value(false),
             )
             .on_hover_text("How strongly unexplored terrain is drawn. 100% looks fully explored.");
-            ui.label(
-                egui::RichText::new(format!("{:.0}%", app.minimap.reveal * 100.0))
-                    .size(12.5)
-                    .monospace()
-                    .color(palette::ACCENT),
-            );
+            value_label(ui, format!("{:.0}%", app.minimap.reveal * 100.0));
         });
         ui.horizontal(|ui| {
             control_label(ui, "Floor");
-            ui.color_edit_button_rgba_unmultiplied(&mut app.minimap.walkable)
+            floor_color_button(ui, &mut app.minimap.walkable)
                 .on_hover_text("Fill color and opacity of walkable ground.");
             ui.add_space(12.0);
             control_label(ui, "Walls");
-            ui.color_edit_button_rgba_unmultiplied(&mut app.minimap.edge)
-                .on_hover_text("Color and opacity of walls and edges.");
+            wall_color_button(ui, &mut app.minimap)
+                .on_hover_text("Wall color, with the brightness applied.");
+            let mut brightness = app.minimap.wall_brightness();
+            ui.spacing_mut().slider_width = 100.0;
+            let slider = egui::Slider::new(&mut brightness, 0.0..=2.0)
+                .step_by(0.01)
+                .clamping(egui::SliderClamping::Never)
+                .show_value(false);
+            if ui
+                .add(slider)
+                .on_hover_text("How bright walls are drawn.")
+                .changed()
+            {
+                app.minimap.set_wall_brightness(brightness);
+            }
+            value_label(ui, format!("{:.0}%", app.minimap.wall_brightness() * 100.0));
             ui.add_space(12.0);
             if app.minimap != MinimapStyle::DEFAULT && small_action(ui, "Reset") {
                 app.minimap = MinimapStyle::DEFAULT;
             }
         });
     });
+}
+
+/// egui's own unmultiplied button turns any color with zero alpha into black.
+fn floor_color_button(ui: &mut egui::Ui, rgba: &mut [f32; 4]) -> egui::Response {
+    let id = egui::Id::unique("minimap floor color");
+    // The id egui's color_edit_button_hsva gives its popup.
+    close_popup_when_disabled(ui, ui.auto_id_with("popup"));
+    let before = picker_hsva(ui, id, *rgba);
+    let mut hsva = before;
+    let response = egui::color_picker::color_edit_button_hsva(
+        ui,
+        &mut hsva,
+        egui::color_picker::Alpha::OnlyBlend,
+    );
+    if let Some(color) = finish_pick(ui, id, *rgba, before, hsva) {
+        *rgba = color;
+    }
+    response
+}
+
+/// A color button that shows the wall color with its brightness applied and edits only the color.
+fn wall_color_button(ui: &mut egui::Ui, style: &mut MinimapStyle) -> egui::Response {
+    use egui::color_picker::{Alpha, color_picker_hsva_2d};
+
+    let id = egui::Id::unique("minimap wall color");
+    let popup_id = ui.auto_id_with("wall color");
+    close_popup_when_disabled(ui, popup_id);
+    let open = egui::Popup::is_id_open(ui.ctx(), popup_id);
+    let (rect, mut response) =
+        ui.allocate_exact_size(ui.spacing().interact_size, egui::Sense::click());
+    if ui.is_rect_visible(rect) {
+        let visuals = if open {
+            &ui.visuals().widgets.open
+        } else {
+            ui.style().interact(&response)
+        };
+        let rect = rect.expand(visuals.expansion);
+        let [r, g, b] = style.wall_light();
+        let painter = ui.painter();
+        painter.rect_filled(
+            rect.shrink(1.0),
+            visuals.corner_radius,
+            egui::Rgba::from_rgb(r, g, b),
+        );
+        painter.rect_stroke(
+            rect,
+            visuals.corner_radius,
+            egui::Stroke::new(1.0, visuals.bg_fill),
+            egui::StrokeKind::Inside,
+        );
+    }
+
+    egui::Popup::menu(&response)
+        .id(popup_id)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show(|ui| {
+            ui.spacing_mut().slider_width = 275.0;
+            let [r, g, b, _] = style.edge;
+            let saved = [r, g, b, 1.0];
+            let before = picker_hsva(ui, id, saved);
+            let mut hsva = before;
+            color_picker_hsva_2d(ui, &mut hsva, Alpha::Opaque);
+            if let Some([r, g, b, _]) = finish_pick(ui, id, saved, before, hsva) {
+                [style.edge[0], style.edge[1], style.edge[2]] = [r, g, b];
+                response.mark_changed();
+            }
+        });
+    let [r, g, b, _] = egui::Color32::from(egui::Rgba::from_rgb(
+        style.edge[0],
+        style.edge[1],
+        style.edge[2],
+    ))
+    .to_srgba_unmultiplied();
+    response.widget_info(|| {
+        let mut info = egui::WidgetInfo::labeled(
+            egui::accesskit::Role::ColorWell,
+            ui.is_enabled(),
+            "Wall color",
+        );
+        info.current_text_value = Some(format!("#{r:02x}{g:02x}{b:02x}"));
+        info
+    });
+    response
+}
+
+/// egui shows a popup in its own area, so a disabled row would still leave it editable.
+fn close_popup_when_disabled(ui: &egui::Ui, popup_id: egui::Id) {
+    if !ui.is_enabled() && egui::Popup::is_id_open(ui.ctx(), popup_id) {
+        egui::Popup::close_id(ui.ctx(), popup_id);
+    }
+}
+
+/// Hsva from a gray or black color loses its hue, so pickers keep their own copy between frames.
+fn picker_hsva(ui: &egui::Ui, id: egui::Id, rgba: [f32; 4]) -> egui::ecolor::Hsva {
+    let [r, g, b, a] = rgba;
+    ui.data(|data| data.get_temp::<egui::ecolor::Hsva>(id))
+        .filter(|hsva| hsva.to_rgba_unmultiplied().map(f32::to_bits) == rgba.map(f32::to_bits))
+        .unwrap_or_else(|| egui::ecolor::Hsva::from_rgba_unmultiplied(r, g, b, a))
+}
+
+/// Returns the picked color only for a real edit and keeps the picker's Hsva for the next frame.
+fn finish_pick(
+    ui: &egui::Ui,
+    id: egui::Id,
+    saved: [f32; 4],
+    before: egui::ecolor::Hsva,
+    after: egui::ecolor::Hsva,
+) -> Option<[f32; 4]> {
+    let (picked, color) = picked_color(saved, before, after)?;
+    ui.data_mut(|data| data.insert_temp(id, picked));
+    Some(color)
+}
+
+/// Only a change beyond egui's per-frame gamma round trip of v counts. Untouched parts keep their saved values.
+fn picked_color(
+    saved: [f32; 4],
+    before: egui::ecolor::Hsva,
+    after: egui::ecolor::Hsva,
+) -> Option<(egui::ecolor::Hsva, [f32; 4])> {
+    let untouched = egui::ecolor::Hsva::from(egui::ecolor::HsvaGamma::from(before));
+    let v = if after.v.to_bits() == untouched.v.to_bits() {
+        before.v
+    } else {
+        after.v
+    };
+    let picked = egui::ecolor::Hsva { v, ..after };
+    if picked == before {
+        return None;
+    }
+    let hsv = |hsva: egui::ecolor::Hsva| [hsva.h, hsva.s, hsva.v].map(f32::to_bits);
+    let [r, g, b, _] = if hsv(picked) == hsv(before) {
+        saved
+    } else {
+        picked.to_rgba_unmultiplied()
+    };
+    Some((picked, [r, g, b, picked.a]))
+}
+
+fn value_label(ui: &mut egui::Ui, text: String) {
+    let width = ui
+        .label(
+            egui::RichText::new(text)
+                .size(12.5)
+                .monospace()
+                .color(palette::ACCENT),
+        )
+        .rect
+        .width();
+    ui.add_space((40.0 - width).max(0.0));
 }
 
 fn control_label(ui: &mut egui::Ui, text: &str) {
@@ -394,101 +760,6 @@ fn control_label(ui: &mut egui::Ui, text: &str) {
     );
 }
 
-fn draw_color_mods_row(app: &mut GuiApp, ui: &mut egui::Ui) {
-    ui.add_space(4.0);
-    widgets::indented(ui, |ui| {
-        ui.horizontal(|ui| {
-            if small_action(ui, "Edit colors…") {
-                app.show_color_editor = true;
-                app.ensure_catalog_loading();
-            }
-            let enabled = app.color_mods.iter().filter(|entry| entry.enabled).count();
-            ui.label(theme::caption_text(&format!(
-                "{} colored",
-                count_label(enabled, "mod")
-            )));
-        });
-    });
-}
-
-fn draw_effects_row(app: &mut GuiApp, ui: &mut egui::Ui) {
-    if !app.effects_editor_accessible() {
-        return;
-    }
-    // Load eagerly so the caption can count per skill. The error guard stops a failed
-    // load from respawning every frame. Monsters load only when their tab opens.
-    if app.effect_catalog.is_none()
-        && app.effect_catalog_task.is_none()
-        && app.effect_catalog_error.is_none()
-    {
-        app.ensure_effect_catalog_loading();
-    }
-    if app.other_catalog.is_none()
-        && app.other_catalog_task.is_none()
-        && app.other_catalog_error.is_none()
-    {
-        app.ensure_other_effect_catalog_loading();
-    }
-    ui.add_space(4.0);
-    widgets::indented(ui, |ui| {
-        ui.horizontal(|ui| {
-            if small_action(ui, "Edit effects…") {
-                app.show_effects_editor = true;
-                app.ensure_active_effects_tab_loading();
-            }
-            ui.label(theme::caption_text(&effects_caption(app)));
-        });
-    });
-}
-
-fn draw_mtx_row(app: &mut GuiApp, ui: &mut egui::Ui) {
-    if app.status.is_none() {
-        return;
-    }
-    ui.add_space(4.0);
-    widgets::indented(ui, |ui| {
-        ui.horizontal(|ui| {
-            if small_action(ui, "Edit MTX…") {
-                app.show_mtx_editor = true;
-            }
-            ui.label(theme::caption_text(&format!(
-                "{} kept original",
-                app.kept_original_mtx_count()
-            )));
-        });
-        if app.every_mtx_kept() {
-            ui.label(
-                egui::RichText::new(
-                    "Every effect is kept. Check at least one, or uncheck this patch.",
-                )
-                .size(11.5)
-                .color(palette::WARNING),
-            );
-        }
-    });
-}
-
-fn effects_caption(app: &GuiApp) -> String {
-    let skills = app.kept_original_effect_skill_count();
-    let monsters = app.kept_original_monster_count();
-    // Others overrides share the skills map but count only in Others.
-    let others = app
-        .other_catalog
-        .is_some()
-        .then(|| app.kept_original_other_effect_count());
-    if skills == 0 && monsters == 0 && others.unwrap_or(0) == 0 {
-        return "every effect reduced".to_string();
-    }
-    let mut parts = vec![
-        count_label(skills, "skill"),
-        count_label(monsters, "monster"),
-    ];
-    if let Some(others) = others {
-        parts.push(count_label(others, "other"));
-    }
-    format!("{} kept original", parts.join(" · "))
-}
-
 fn draw_footer(app: &mut GuiApp, ui: &mut egui::Ui) {
     egui::Panel::bottom("footer")
         .frame(
@@ -500,6 +771,7 @@ fn draw_footer(app: &mut GuiApp, ui: &mut egui::Ui) {
         .show(ui, |ui| {
             ui.horizontal(|ui| {
                 let busy = app.is_busy();
+                let found = app.status.is_some();
                 let patched = app
                     .status
                     .as_ref()
@@ -517,15 +789,17 @@ fn draw_footer(app: &mut GuiApp, ui: &mut egui::Ui) {
                         .is_some_and(|status| status.patch_state == PatchState::OtherInstallBackup);
                     let apply = ui
                         .add_enabled(
-                            !patched && !other_install && !busy && !loading,
+                            found && !patched && !other_install && !busy && !loading,
                             widgets::primary_button("Apply"),
                         )
-                        .on_disabled_hover_text(if patched {
+                        .on_disabled_hover_text(if busy {
+                            "Working…"
+                        } else if !found {
+                            "Pick the game folder first."
+                        } else if patched {
                             "Restore first to apply a different selection."
                         } else if other_install {
                             "Restore the install that owns the backup first."
-                        } else if busy {
-                            "Working…"
                         } else {
                             "Loading game data…"
                         });
@@ -567,7 +841,8 @@ fn draw_footer(app: &mut GuiApp, ui: &mut egui::Ui) {
                                     .color(message_color(app.message_kind)),
                             )
                             .truncate(),
-                        );
+                        )
+                        .on_hover_text(&app.message);
                     });
                 });
             });
@@ -596,7 +871,7 @@ fn draw_modals(app: &mut GuiApp, ctx: &egui::Context) {
             ui.add_space(6.0);
             ui.label(theme::caption_text(&selected_titles(app)));
             ui.add_space(12.0);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            widgets::button_row(ui, |ui| {
                 if ui.add(widgets::primary_button("Apply")).clicked() {
                     app.confirm_apply = false;
                     if is_game_running(app.status.as_ref().map(|status| status.game_dir.as_path()))
@@ -641,7 +916,7 @@ fn draw_modals(app: &mut GuiApp, ctx: &egui::Context) {
                 );
             }
             ui.add_space(12.0);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            widgets::button_row(ui, |ui| {
                 if ui.add(widgets::danger_button("Restore")).clicked() {
                     app.confirm_restore = false;
                     if is_game_running(app.status.as_ref().map(|status| status.game_dir.as_path()))
@@ -689,7 +964,7 @@ fn draw_modals(app: &mut GuiApp, ctx: &egui::Context) {
                 .color(palette::TEXT_MUTED),
             );
             ui.add_space(12.0);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            widgets::button_row(ui, |ui| {
                 if ui.add(widgets::primary_button("OK")).clicked() {
                     app.show_game_running_dialog = false;
                 }
@@ -702,11 +977,12 @@ fn draw_modals(app: &mut GuiApp, ctx: &egui::Context) {
 }
 
 fn selected_titles(app: &GuiApp) -> String {
-    CATEGORIES
-        .iter()
-        .flat_map(|category| category.patches)
-        .filter(|patch| app.selected_patches.contains(patch))
-        .map(|patch| patch_info(*patch).title)
+    settings::all_settings()
+        .filter(|setting| {
+            setting.is_on(&app.selected_patches, &app.options)
+                && !setting.is_included(&app.selected_patches)
+        })
+        .map(Setting::title)
         .collect::<Vec<_>>()
         .join(", ")
 }
@@ -739,7 +1015,68 @@ mod tests {
     use std::collections::HashSet;
 
     #[test]
+    fn picker_round_trip_alone_is_not_an_edit() {
+        use egui::ecolor::{Hsva, HsvaGamma};
+        let saved = [0.12345, 0.2, 0.9, 0.4];
+        let before = Hsva::from_rgba_unmultiplied(0.12345, 0.2, 0.9, 0.4);
+        let untouched = Hsva::from(HsvaGamma::from(before));
+        assert_eq!(picked_color(saved, before, before), None);
+        assert_eq!(picked_color(saved, before, untouched), None);
+
+        let (_, color) = picked_color(
+            saved,
+            before,
+            Hsva {
+                a: 0.5,
+                ..untouched
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            color.map(f32::to_bits),
+            [0.12345, 0.2, 0.9, 0.5].map(f32::to_bits)
+        );
+    }
+
+    #[test]
+    fn picker_hue_edit_on_gray_keeps_the_gray() {
+        use egui::ecolor::{Hsva, HsvaGamma};
+        let saved = [0.12345, 0.12345, 0.12345, 1.0];
+        let before = Hsva::from_rgba_unmultiplied(0.12345, 0.12345, 0.12345, 1.0);
+        let untouched = Hsva::from(HsvaGamma::from(before));
+        let (picked, color) = picked_color(
+            saved,
+            before,
+            Hsva {
+                h: 0.6,
+                ..untouched
+            },
+        )
+        .unwrap();
+        assert_eq!(picked.h, 0.6);
+        assert_eq!(color.map(f32::to_bits), saved.map(f32::to_bits));
+    }
+
+    #[test]
+    fn picker_keeps_tiny_edits() {
+        use egui::ecolor::Hsva;
+        let saved = [0.010, 0.0, 0.0, 1.0];
+        let before = Hsva::from_rgba_unmultiplied(0.010, 0.0, 0.0, 1.0);
+        let (_, color) = picked_color(
+            saved,
+            before,
+            Hsva {
+                v: 0.010_005,
+                ..before
+            },
+        )
+        .unwrap();
+        assert!((color[0] - 0.010_005).abs() < 1e-9, "{color:?}");
+    }
+
+    #[test]
     fn count_label_pluralizes() {
+        use super::widgets::count_label;
         assert_eq!(count_label(0, "skill"), "0 skills");
         assert_eq!(count_label(1, "skill"), "1 skill");
         assert_eq!(count_label(2, "monster"), "2 monsters");
@@ -747,43 +1084,53 @@ mod tests {
         assert_eq!(count_label(2, "other"), "2 others");
     }
 
-    #[test]
-    fn every_patch_appears_in_exactly_one_category() {
-        let listed: Vec<PatchId> = CATEGORIES
-            .iter()
-            .flat_map(|category| category.patches.iter().copied())
-            .collect();
-        let unique: HashSet<PatchId> = listed.iter().copied().collect();
-        assert_eq!(listed.len(), unique.len());
-        assert_eq!(
-            unique.len(),
-            tiny_poe2smoother::patches::all_patches().len()
-        );
-    }
-
-    /// Particles alone still needs the editor because Full scopes protect particles.
-    #[test]
-    fn effects_row_stays_reachable_for_particles_only() {
-        let mut app = GuiApp::default();
-        app.selected_patches.clear();
-        assert!(!app.effects_editor_accessible());
-
+    fn render(app: &mut GuiApp) {
         let ctx = egui::Context::default();
         theme::install_fonts(&ctx);
-        ctx.run_ui(egui::RawInput::default(), |ui| {
-            draw_effects_row(&mut app, ui);
-        })
+        ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(980.0, 680.0),
+                )),
+                ..Default::default()
+            },
+            |ui| draw(app, ui),
+        )
         .drop_without_applying_deltas();
-        assert!(app.effect_catalog_task.is_none());
-        assert!(app.other_catalog_task.is_none());
+    }
 
-        app.selected_patches.insert(PatchId::Particles);
-        assert!(app.effects_editor_accessible());
-        ctx.run_ui(egui::RawInput::default(), |ui| {
-            draw_patch(&mut app, ui, PatchId::Particles);
-        })
-        .drop_without_applying_deltas();
-        assert!(app.effect_catalog_task.is_some());
-        assert!(app.other_catalog_task.is_some());
+    #[test]
+    fn every_group_and_search_result_renders() {
+        let mut app = GuiApp {
+            selected_patches: tiny_poe2smoother::patches::all_patches()
+                .iter()
+                .map(|patch| patch.id)
+                .collect(),
+            ..GuiApp::default()
+        };
+        for index in 0..GROUPS.len() {
+            app.active_group = index;
+            render(&mut app);
+        }
+        app.settings_search = "fog".to_string();
+        render(&mut app);
+        assert_eq!(app.settings_search, "fog");
+    }
+
+    #[test]
+    fn selected_titles_skip_included_sound_rows() {
+        let app = GuiApp {
+            selected_patches: HashSet::from([
+                PatchId::DisableSounds,
+                PatchId::SkillSounds,
+                PatchId::Camera,
+            ]),
+            ..GuiApp::default()
+        };
+        assert_eq!(
+            selected_titles(&app),
+            "Zoom out farther, Mute all effect sounds"
+        );
     }
 }

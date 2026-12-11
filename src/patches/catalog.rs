@@ -146,109 +146,109 @@ pub fn all_patches() -> &'static [PatchInfo] {
         PatchInfo {
             id: PatchId::Camera,
             name: "camera",
-            title: "Camera",
+            title: "Zoom out farther",
             description: "Set a farther default zoom and remove scripted camera zoom and pans.",
         },
         PatchInfo {
             id: PatchId::Minimap,
             name: "minimap",
-            title: "Minimap",
+            title: "Reveal the minimap",
             description: "Reveal unexplored minimap terrain and restyle the map overlay.",
         },
         PatchInfo {
             id: PatchId::AtlasFog,
             name: "atlas-fog",
-            title: "Atlas fog",
+            title: "Remove Atlas fog",
             description: "Remove the Atlas fog of war.",
         },
         PatchInfo {
             id: PatchId::Atmosphere,
             name: "atmosphere",
-            title: "Atmosphere",
+            title: "Remove fog and weather",
             description: "Remove fog, weather, and ambient particles from zones.",
         },
         PatchInfo {
             id: PatchId::Shadow,
             name: "shadow",
-            title: "Shadows",
+            title: "Remove shadows",
             description: "Turn off shadow casting.",
         },
         PatchInfo {
             id: PatchId::Light,
             name: "light",
             title: "Lighting",
-            description: "Turn off selected lighting systems.",
+            description: "Brighten dark areas and turn off selected lighting systems.",
         },
         PatchInfo {
             id: PatchId::PostProcess,
             name: "post-process",
-            title: "Screen filters",
-            description: "Turn off full-screen post-processing filters.",
+            title: "Remove screen filters",
+            description: "Turn off full-screen filters drawn over the game.",
         },
         PatchInfo {
             id: PatchId::BlackScreen,
             name: "black-screen",
-            title: "Black screen",
+            title: "Hide the world",
             description: "Stop drawing the world. UI, item labels, health bars, and the minimap stay.",
         },
         PatchInfo {
             id: PatchId::Effects,
             name: "effects",
-            title: "Effects",
+            title: "Reduce skill and monster effects",
             description: "Strip nonessential skill and monster effects.",
         },
         PatchInfo {
             id: PatchId::Particles,
             name: "particles",
-            title: "Particles",
-            description: "Remove particle effects, including your own skills.",
+            title: "Remove all particles",
+            description: "Remove every particle effect, including your own skills.",
         },
         PatchInfo {
             id: PatchId::Delirium,
             name: "delirium",
-            title: "Delirium",
+            title: "Remove Delirium fog",
             description: "Remove the Delirium fog and its props.",
         },
         PatchInfo {
             id: PatchId::MtxSoft,
             name: "mtx-soft",
-            title: "MTX effects",
+            title: "Remove MTX effects",
             description: "Remove microtransaction effects and particles, plus some unique item visuals.",
         },
         PatchInfo {
             id: PatchId::DisableSounds,
             name: "disable-sounds",
-            title: "All effect sounds",
-            description: "Silence skill, monster, and environment effect sounds.",
+            title: "Mute all effect sounds",
+            description: "Silence skill, monster, and environment effect sounds. Music and voices stay.",
         },
         PatchInfo {
             id: PatchId::SkillSounds,
             name: "skill-sounds",
-            title: "Skill sounds",
+            title: "Mute skill sounds",
             description: "Silence skill effect sounds only.",
         },
         PatchInfo {
             id: PatchId::MonsterSounds,
             name: "monster-sounds",
-            title: "Monster sounds",
+            title: "Mute monster sounds",
             description: "Silence monster sounds only.",
         },
         PatchInfo {
             id: PatchId::ColorMods,
             name: "color-mods",
-            title: "Color mods",
+            title: "Color mod text",
             description: "Color chosen modifier text on waystones, items, and tablets.",
         },
         PatchInfo {
             id: PatchId::CompactModLines,
             name: "compact-mod-lines",
-            title: "Compact mod lines",
+            title: "Shorter mod lines",
             description: "Shorten the affix and tier lines on Alt tooltips. English client only.",
         },
         PatchInfo {
             id: PatchId::MonsterHpBar,
             name: "monster-hp-bar",
-            title: "Monster health bars",
+            title: "Always show monster health bars",
             description: "Always show monster health bars.",
         },
     ]
@@ -279,30 +279,25 @@ const ATMOSPHERE_OPTIONS: &[PatchOption] = &[
     on("clouds", "Clouds", "Cloud cover moving overhead."),
     on(
         "area",
-        "Ground & weather particles",
+        "Ground particles",
         "Ground detail and weather that follows the player.",
     ),
     on(
         "effect_spawner",
-        "Ambient effects",
+        "Embers and souls",
         "Embers, souls, and other effects a zone keeps spawning.",
-    ),
-    on(
-        "bloom",
-        "Bloom",
-        "Glow that bright pixels bleed onto their surroundings.",
     ),
 ];
 
 const LIGHT_OPTIONS: &[PatchOption] = &[
     on(
         "directional_light",
-        "Sun & moon",
-        "Directional light and the shadows it casts.",
+        "Brighten dark areas",
+        "Uses the game's default sun in every area, which lights up dark places.",
     ),
     on(
         "player_light",
-        "Player light",
+        "Player glow",
         "The glow that follows your character.",
     ),
     on(
@@ -312,41 +307,42 @@ const LIGHT_OPTIONS: &[PatchOption] = &[
     ),
     on(
         "global_illumination",
-        "Global illumination",
+        "Bounced light",
         "Ambient occlusion and bounced light.",
     ),
 ];
 
 const POST_PROCESS_OPTIONS: &[PatchOption] = &[
-    on("vignette", "Vignette", "Darkened screen edges."),
-    on(
-        "depth_of_field",
-        "Depth of field",
-        "Background and foreground blur.",
-    ),
+    on("vignette", "Dark edges", "Darkened screen edges."),
+    on("depth_of_field", "Blur", "Background and foreground blur."),
     on(
         "desaturation",
-        "Desaturation",
+        "Grey screen",
         "The screen washing out when chilled or on low life.",
+    ),
+    on(
+        "bloom",
+        "Glow",
+        "Glow that bright pixels bleed onto their surroundings.",
     ),
 ];
 
 const COMPACT_MOD_LINES_OPTIONS: &[PatchOption] = &[
     on(
         "affix",
-        "Prefix and suffix",
+        "Prefix as P",
         "\"Prefix Modifier\" becomes \"P\", \"Suffix Modifier\" becomes \"S\".",
     ),
     on(
         "tier",
-        "Tier and level",
+        "Tier as T2 L45",
         "\"(Tier: 2, Lvl: 45)\" becomes \"T2 L45\".",
     ),
 ];
 
 const MTX_OPTIONS: &[PatchOption] = &[PatchOption {
     key: "town_portals",
-    label: "Include town portals",
+    label: "Town portals",
     description: "Also strip portal MTX. Off keeps portals visible.",
     default: false,
     extra: true,
@@ -403,7 +399,7 @@ pub fn all_profiles() -> &'static [ProfileInfo] {
             disabled_options: &[
                 (PatchId::Atmosphere, "area"),
                 (PatchId::Atmosphere, "effect_spawner"),
-                (PatchId::Atmosphere, "bloom"),
+                (PatchId::PostProcess, "bloom"),
             ],
         },
         ProfileInfo {
@@ -457,8 +453,19 @@ pub fn parse_patch(name: &str) -> Option<PatchId> {
         .map(|patch| patch.id)
 }
 
-/// Also migrates the removed fog, rain, clouds, and env-particles patches.
-pub fn parse_saved_patches(names: &[String], options: &mut PatchOptions) -> HashSet<PatchId> {
+/// Settings saved before version 1 kept Bloom under Atmosphere.
+pub const SAVED_SETTINGS_VERSION: u32 = 1;
+
+/// Also migrates the removed fog, rain, clouds, and env-particles patches, and the moved Bloom option.
+pub fn parse_saved_patches(
+    names: &[String],
+    options: &mut PatchOptions,
+    version: u32,
+) -> HashSet<PatchId> {
+    let saved_bloom = options.0.remove("atmosphere.bloom");
+    if let Some(enabled) = saved_bloom {
+        options.set(PatchId::PostProcess, "bloom", enabled);
+    }
     let mut selected = HashSet::new();
     let mut legacy_layers = BTreeSet::new();
     let mut legacy_all_layers = false;
@@ -471,11 +478,32 @@ pub fn parse_saved_patches(names: &[String], options: &mut PatchOptions) -> Hash
             other => selected.extend(parse_patch(other)),
         }
     }
+    let removed_bloom =
+        legacy_all_layers || (selected.contains(&PatchId::Atmosphere) && saved_bloom.is_none());
     if legacy_all_layers || !legacy_layers.is_empty() {
         selected.insert(PatchId::Atmosphere);
         for option in patch_options(PatchId::Atmosphere) {
             let enabled = legacy_all_layers || legacy_layers.contains(option.key);
             options.set(PatchId::Atmosphere, option.key, enabled);
+        }
+    }
+    // Older settings keep the bloom they had, without turning on other screen filters.
+    if version < 1 {
+        if removed_bloom && !selected.contains(&PatchId::PostProcess) {
+            selected.insert(PatchId::PostProcess);
+            for option in patch_options(PatchId::PostProcess) {
+                options.set(PatchId::PostProcess, option.key, option.key == "bloom");
+            }
+        }
+        if selected.contains(&PatchId::PostProcess) {
+            options.set(PatchId::PostProcess, "bloom", removed_bloom);
+            // Bloom stays on when it is the only filter left, so the selection can still apply.
+            if !options.any_enabled(PatchId::PostProcess) {
+                options.set(PatchId::PostProcess, "bloom", true);
+            }
+        }
+        if removed_bloom && !options.any_enabled(PatchId::Atmosphere) {
+            selected.remove(&PatchId::Atmosphere);
         }
     }
     selected
@@ -518,12 +546,12 @@ mod tests {
         options.set(PatchId::MtxSoft, "town_portals", false);
         assert_eq!(options, PatchOptions::new());
 
-        options.set(PatchId::Atmosphere, "bloom", false);
-        assert!(!options.enabled(PatchId::Atmosphere, "bloom"));
+        options.set(PatchId::Atmosphere, "area", false);
+        assert!(!options.enabled(PatchId::Atmosphere, "area"));
         assert!(options.enabled(PatchId::Atmosphere, "fog"));
         assert!(!options.enabled(PatchId::MtxSoft, "town_portals"));
 
-        options.set(PatchId::Atmosphere, "bloom", true);
+        options.set(PatchId::Atmosphere, "area", true);
         assert_eq!(options, PatchOptions::new());
     }
 
@@ -548,7 +576,7 @@ mod tests {
         assert!(!all_profiles()[1].matches(&selected, &options));
 
         let mut edited = options.clone();
-        edited.set(PatchId::Atmosphere, "bloom", true);
+        edited.set(PatchId::PostProcess, "bloom", true);
         assert!(!clarity.matches(&selected, &edited));
 
         let mut extra = selected;
@@ -571,6 +599,7 @@ mod tests {
         let selected = parse_saved_patches(
             &names(&["env-particles", "fog", "minimap", "unknown"]),
             &mut options,
+            SAVED_SETTINGS_VERSION,
         );
         assert_eq!(
             selected,
@@ -584,7 +613,7 @@ mod tests {
     #[test]
     fn saved_weather_patches_migrate_to_matching_layers_only() {
         let mut options = PatchOptions::new();
-        let selected = parse_saved_patches(&names(&["fog", "rain"]), &mut options);
+        let selected = parse_saved_patches(&names(&["fog", "rain"]), &mut options, 0);
         assert_eq!(selected, HashSet::from([PatchId::Atmosphere]));
         let enabled: Vec<_> = patch_options(PatchId::Atmosphere)
             .iter()
@@ -595,11 +624,159 @@ mod tests {
     }
 
     #[test]
+    fn saved_bloom_choice_moves_to_screen_filters() {
+        let mut options = PatchOptions(BTreeMap::from([
+            ("atmosphere.bloom".to_string(), false),
+            ("atmosphere.fog".to_string(), false),
+        ]));
+        let selected =
+            parse_saved_patches(&names(&["atmosphere", "post-process"]), &mut options, 0);
+        assert_eq!(
+            selected,
+            HashSet::from([PatchId::Atmosphere, PatchId::PostProcess])
+        );
+        assert!(!options.enabled(PatchId::PostProcess, "bloom"));
+        assert!(!options.enabled(PatchId::Atmosphere, "fog"));
+        assert!(!options.0.contains_key("atmosphere.bloom"));
+    }
+
+    fn old_bloom_only_atmosphere() -> PatchOptions {
+        let mut options = PatchOptions::new();
+        for option in patch_options(PatchId::Atmosphere) {
+            options.set(PatchId::Atmosphere, option.key, false);
+        }
+        options
+    }
+
+    fn only_bloom_filter(options: &PatchOptions) -> bool {
+        patch_options(PatchId::PostProcess).iter().all(|option| {
+            options.enabled(PatchId::PostProcess, option.key) == (option.key == "bloom")
+        })
+    }
+
+    #[test]
+    fn old_bloom_only_atmosphere_becomes_bloom_only_screen_filters() {
+        let mut options = old_bloom_only_atmosphere();
+        let selected = parse_saved_patches(&names(&["atmosphere", "minimap"]), &mut options, 0);
+        assert_eq!(
+            selected,
+            HashSet::from([PatchId::PostProcess, PatchId::Minimap])
+        );
+        assert!(only_bloom_filter(&options));
+    }
+
+    #[test]
+    fn old_bloom_only_atmosphere_with_screen_filters_drops_atmosphere() {
+        let mut options = old_bloom_only_atmosphere();
+        let selected =
+            parse_saved_patches(&names(&["atmosphere", "post-process"]), &mut options, 0);
+        assert_eq!(selected, HashSet::from([PatchId::PostProcess]));
+        for option in patch_options(PatchId::PostProcess) {
+            assert!(options.enabled(PatchId::PostProcess, option.key));
+        }
+    }
+
+    #[test]
+    fn old_screen_filters_without_atmosphere_keep_bloom() {
+        for list in [&["post-process"][..], &["fog", "post-process"]] {
+            let mut options = PatchOptions::new();
+            let selected = parse_saved_patches(&names(list), &mut options, 0);
+            assert!(selected.contains(&PatchId::PostProcess), "{list:?}");
+            assert!(!options.enabled(PatchId::PostProcess, "bloom"), "{list:?}");
+            assert!(
+                options.enabled(PatchId::PostProcess, "vignette"),
+                "{list:?}"
+            );
+        }
+        let mut options = PatchOptions::new();
+        parse_saved_patches(
+            &names(&["post-process"]),
+            &mut options,
+            SAVED_SETTINGS_VERSION,
+        );
+        assert!(options.enabled(PatchId::PostProcess, "bloom"));
+    }
+
+    #[test]
+    fn save_from_a_downgrade_takes_bloom_from_atmosphere() {
+        let mut options = PatchOptions::new();
+        options.set(PatchId::PostProcess, "bloom", false);
+        let selected =
+            parse_saved_patches(&names(&["atmosphere", "post-process"]), &mut options, 0);
+        assert_eq!(
+            selected,
+            HashSet::from([PatchId::Atmosphere, PatchId::PostProcess])
+        );
+        assert!(options.enabled(PatchId::PostProcess, "bloom"));
+    }
+
+    #[test]
+    fn old_screen_filters_with_every_filter_off_keep_bloom_on() {
+        let mut options = PatchOptions::new();
+        for key in ["vignette", "depth_of_field", "desaturation"] {
+            options.set(PatchId::PostProcess, key, false);
+        }
+        let selected = parse_saved_patches(&names(&["post-process"]), &mut options, 0);
+        assert_eq!(selected, HashSet::from([PatchId::PostProcess]));
+        assert!(only_bloom_filter(&options));
+    }
+
+    #[test]
+    fn old_atmosphere_with_bloom_adds_bloom_only_screen_filters() {
+        for list in [&["atmosphere"][..], &["env-particles"]] {
+            let mut options = PatchOptions::new();
+            let selected = parse_saved_patches(&names(list), &mut options, 0);
+            assert_eq!(
+                selected,
+                HashSet::from([PatchId::Atmosphere, PatchId::PostProcess]),
+                "{list:?}"
+            );
+            assert!(options.enabled(PatchId::Atmosphere, "fog"));
+            assert!(only_bloom_filter(&options));
+        }
+    }
+
+    #[test]
+    fn old_atmosphere_with_bloom_unchecked_does_not_add_screen_filters() {
+        let mut options = PatchOptions(BTreeMap::from([("atmosphere.bloom".to_string(), false)]));
+        let selected = parse_saved_patches(&names(&["atmosphere"]), &mut options, 0);
+        assert_eq!(selected, HashSet::from([PatchId::Atmosphere]));
+    }
+
+    #[test]
+    fn old_selection_with_screen_filters_keeps_its_filter_options() {
+        let mut options = PatchOptions::new();
+        options.set(PatchId::PostProcess, "vignette", false);
+        let saved = options.clone();
+        let selected =
+            parse_saved_patches(&names(&["atmosphere", "post-process"]), &mut options, 0);
+        assert_eq!(
+            selected,
+            HashSet::from([PatchId::Atmosphere, PatchId::PostProcess])
+        );
+        assert_eq!(options, saved);
+    }
+
+    #[test]
+    fn current_settings_skip_the_bloom_selection_move() {
+        let mut options = old_bloom_only_atmosphere();
+        let saved = options.clone();
+        let selected = parse_saved_patches(
+            &names(&["atmosphere"]),
+            &mut options,
+            SAVED_SETTINGS_VERSION,
+        );
+        assert_eq!(selected, HashSet::from([PatchId::Atmosphere]));
+        assert_eq!(options, saved);
+    }
+
+    #[test]
     fn saved_names_keep_current_patches_and_aliases() {
         let mut options = PatchOptions::new();
         let selected = parse_saved_patches(
             &names(&["Camera", "zero-particles", "mtx-soft"]),
             &mut options,
+            0,
         );
         assert_eq!(
             selected,
