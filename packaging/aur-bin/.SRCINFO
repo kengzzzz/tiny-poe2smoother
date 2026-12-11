@@ -5,6 +5,7 @@ pkgbase = tiny-poe2smoother-bin
 	url = https://github.com/kengzzzz/tiny-poe2smoother
 	arch = x86_64
 	license = MIT
+	license = OFL-1.1
 	depends = dbus
 	depends = gcc-libs
 	depends = glibc

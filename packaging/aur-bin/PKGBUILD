@@ -7,7 +7,7 @@ pkgrel=1
 pkgdesc="Desktop app for reducing selected visual and sound effects in Path of Exile 2"
 arch=('x86_64')
 url="https://github.com/kengzzzz/tiny-poe2smoother"
-license=('MIT')
+license=('MIT' 'OFL-1.1')
 depends=(
   'dbus'
   'gcc-libs'
@@ -41,4 +41,7 @@ package() {
 
   install -Dm644 "LICENSE-$pkgver" \
     "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+
+  install -Dm644 OFL.txt \
+    "$pkgdir/usr/share/licenses/$pkgname/OFL.txt"
 }
