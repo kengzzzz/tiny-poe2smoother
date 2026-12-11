@@ -552,12 +552,7 @@ fn draw_zoom_row(app: &mut GuiApp, ui: &mut egui::Ui) {
                     .step_by(0.1)
                     .show_value(false),
             );
-            ui.label(
-                egui::RichText::new(format!("{:.1}×", app.zoom))
-                    .size(12.5)
-                    .monospace()
-                    .color(palette::ACCENT),
-            );
+            value_label(ui, format!("{:.1}×", app.zoom));
         });
     });
 }
@@ -573,27 +568,185 @@ fn draw_minimap_controls(app: &mut GuiApp, ui: &mut egui::Ui) {
                     .show_value(false),
             )
             .on_hover_text("How strongly unexplored terrain is drawn. 100% looks fully explored.");
-            ui.label(
-                egui::RichText::new(format!("{:.0}%", app.minimap.reveal * 100.0))
-                    .size(12.5)
-                    .monospace()
-                    .color(palette::ACCENT),
-            );
+            value_label(ui, format!("{:.0}%", app.minimap.reveal * 100.0));
         });
         ui.horizontal(|ui| {
             control_label(ui, "Floor");
-            ui.color_edit_button_rgba_unmultiplied(&mut app.minimap.walkable)
+            floor_color_button(ui, &mut app.minimap.walkable)
                 .on_hover_text("Fill color and opacity of walkable ground.");
             ui.add_space(12.0);
             control_label(ui, "Walls");
-            ui.color_edit_button_rgba_unmultiplied(&mut app.minimap.edge)
-                .on_hover_text("Color and opacity of walls and edges.");
+            wall_color_button(ui, &mut app.minimap)
+                .on_hover_text("Wall color, with the brightness applied.");
+            let mut brightness = app.minimap.wall_brightness();
+            ui.spacing_mut().slider_width = 100.0;
+            let slider = egui::Slider::new(&mut brightness, 0.0..=2.0)
+                .step_by(0.01)
+                .clamping(egui::SliderClamping::Never)
+                .show_value(false);
+            if ui
+                .add(slider)
+                .on_hover_text("How bright walls are drawn.")
+                .changed()
+            {
+                app.minimap.set_wall_brightness(brightness);
+            }
+            value_label(ui, format!("{:.0}%", app.minimap.wall_brightness() * 100.0));
             ui.add_space(12.0);
             if app.minimap != MinimapStyle::DEFAULT && small_action(ui, "Reset") {
                 app.minimap = MinimapStyle::DEFAULT;
             }
         });
     });
+}
+
+/// egui's own unmultiplied button turns any color with zero alpha into black.
+fn floor_color_button(ui: &mut egui::Ui, rgba: &mut [f32; 4]) -> egui::Response {
+    let id = egui::Id::unique("minimap floor color");
+    // The id egui's color_edit_button_hsva gives its popup.
+    close_popup_when_disabled(ui, ui.auto_id_with("popup"));
+    let before = picker_hsva(ui, id, *rgba);
+    let mut hsva = before;
+    let response = egui::color_picker::color_edit_button_hsva(
+        ui,
+        &mut hsva,
+        egui::color_picker::Alpha::OnlyBlend,
+    );
+    if let Some(color) = finish_pick(ui, id, *rgba, before, hsva) {
+        *rgba = color;
+    }
+    response
+}
+
+/// A color button that shows the wall color with its brightness applied and edits only the color.
+fn wall_color_button(ui: &mut egui::Ui, style: &mut MinimapStyle) -> egui::Response {
+    use egui::color_picker::{Alpha, color_picker_hsva_2d};
+
+    let id = egui::Id::unique("minimap wall color");
+    let popup_id = ui.auto_id_with("wall color");
+    close_popup_when_disabled(ui, popup_id);
+    let open = egui::Popup::is_id_open(ui.ctx(), popup_id);
+    let (rect, mut response) =
+        ui.allocate_exact_size(ui.spacing().interact_size, egui::Sense::click());
+    if ui.is_rect_visible(rect) {
+        let visuals = if open {
+            &ui.visuals().widgets.open
+        } else {
+            ui.style().interact(&response)
+        };
+        let rect = rect.expand(visuals.expansion);
+        let [r, g, b] = style.wall_light();
+        let painter = ui.painter();
+        painter.rect_filled(
+            rect.shrink(1.0),
+            visuals.corner_radius,
+            egui::Rgba::from_rgb(r, g, b),
+        );
+        painter.rect_stroke(
+            rect,
+            visuals.corner_radius,
+            egui::Stroke::new(1.0, visuals.bg_fill),
+            egui::StrokeKind::Inside,
+        );
+    }
+
+    egui::Popup::menu(&response)
+        .id(popup_id)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show(|ui| {
+            ui.spacing_mut().slider_width = 275.0;
+            let [r, g, b, _] = style.edge;
+            let saved = [r, g, b, 1.0];
+            let before = picker_hsva(ui, id, saved);
+            let mut hsva = before;
+            color_picker_hsva_2d(ui, &mut hsva, Alpha::Opaque);
+            if let Some([r, g, b, _]) = finish_pick(ui, id, saved, before, hsva) {
+                [style.edge[0], style.edge[1], style.edge[2]] = [r, g, b];
+                response.mark_changed();
+            }
+        });
+    let [r, g, b, _] = egui::Color32::from(egui::Rgba::from_rgb(
+        style.edge[0],
+        style.edge[1],
+        style.edge[2],
+    ))
+    .to_srgba_unmultiplied();
+    response.widget_info(|| {
+        let mut info = egui::WidgetInfo::labeled(
+            egui::accesskit::Role::ColorWell,
+            ui.is_enabled(),
+            "Wall color",
+        );
+        info.current_text_value = Some(format!("#{r:02x}{g:02x}{b:02x}"));
+        info
+    });
+    response
+}
+
+/// egui shows a popup in its own area, so a disabled row would still leave it editable.
+fn close_popup_when_disabled(ui: &egui::Ui, popup_id: egui::Id) {
+    if !ui.is_enabled() && egui::Popup::is_id_open(ui.ctx(), popup_id) {
+        egui::Popup::close_id(ui.ctx(), popup_id);
+    }
+}
+
+/// Hsva from a gray or black color loses its hue, so pickers keep their own copy between frames.
+fn picker_hsva(ui: &egui::Ui, id: egui::Id, rgba: [f32; 4]) -> egui::ecolor::Hsva {
+    let [r, g, b, a] = rgba;
+    ui.data(|data| data.get_temp::<egui::ecolor::Hsva>(id))
+        .filter(|hsva| hsva.to_rgba_unmultiplied().map(f32::to_bits) == rgba.map(f32::to_bits))
+        .unwrap_or_else(|| egui::ecolor::Hsva::from_rgba_unmultiplied(r, g, b, a))
+}
+
+/// Returns the picked color only for a real edit and keeps the picker's Hsva for the next frame.
+fn finish_pick(
+    ui: &egui::Ui,
+    id: egui::Id,
+    saved: [f32; 4],
+    before: egui::ecolor::Hsva,
+    after: egui::ecolor::Hsva,
+) -> Option<[f32; 4]> {
+    let (picked, color) = picked_color(saved, before, after)?;
+    ui.data_mut(|data| data.insert_temp(id, picked));
+    Some(color)
+}
+
+/// Only a change beyond egui's per-frame gamma round trip of v counts. Untouched parts keep their saved values.
+fn picked_color(
+    saved: [f32; 4],
+    before: egui::ecolor::Hsva,
+    after: egui::ecolor::Hsva,
+) -> Option<(egui::ecolor::Hsva, [f32; 4])> {
+    let untouched = egui::ecolor::Hsva::from(egui::ecolor::HsvaGamma::from(before));
+    let v = if after.v.to_bits() == untouched.v.to_bits() {
+        before.v
+    } else {
+        after.v
+    };
+    let picked = egui::ecolor::Hsva { v, ..after };
+    if picked == before {
+        return None;
+    }
+    let hsv = |hsva: egui::ecolor::Hsva| [hsva.h, hsva.s, hsva.v].map(f32::to_bits);
+    let [r, g, b, _] = if hsv(picked) == hsv(before) {
+        saved
+    } else {
+        picked.to_rgba_unmultiplied()
+    };
+    Some((picked, [r, g, b, picked.a]))
+}
+
+fn value_label(ui: &mut egui::Ui, text: String) {
+    let width = ui
+        .label(
+            egui::RichText::new(text)
+                .size(12.5)
+                .monospace()
+                .color(palette::ACCENT),
+        )
+        .rect
+        .width();
+    ui.add_space((40.0 - width).max(0.0));
 }
 
 fn control_label(ui: &mut egui::Ui, text: &str) {
@@ -860,6 +1013,66 @@ fn patch_state_pill(state: PatchState) -> (&'static str, egui::Color32) {
 mod tests {
     use super::*;
     use std::collections::HashSet;
+
+    #[test]
+    fn picker_round_trip_alone_is_not_an_edit() {
+        use egui::ecolor::{Hsva, HsvaGamma};
+        let saved = [0.12345, 0.2, 0.9, 0.4];
+        let before = Hsva::from_rgba_unmultiplied(0.12345, 0.2, 0.9, 0.4);
+        let untouched = Hsva::from(HsvaGamma::from(before));
+        assert_eq!(picked_color(saved, before, before), None);
+        assert_eq!(picked_color(saved, before, untouched), None);
+
+        let (_, color) = picked_color(
+            saved,
+            before,
+            Hsva {
+                a: 0.5,
+                ..untouched
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            color.map(f32::to_bits),
+            [0.12345, 0.2, 0.9, 0.5].map(f32::to_bits)
+        );
+    }
+
+    #[test]
+    fn picker_hue_edit_on_gray_keeps_the_gray() {
+        use egui::ecolor::{Hsva, HsvaGamma};
+        let saved = [0.12345, 0.12345, 0.12345, 1.0];
+        let before = Hsva::from_rgba_unmultiplied(0.12345, 0.12345, 0.12345, 1.0);
+        let untouched = Hsva::from(HsvaGamma::from(before));
+        let (picked, color) = picked_color(
+            saved,
+            before,
+            Hsva {
+                h: 0.6,
+                ..untouched
+            },
+        )
+        .unwrap();
+        assert_eq!(picked.h, 0.6);
+        assert_eq!(color.map(f32::to_bits), saved.map(f32::to_bits));
+    }
+
+    #[test]
+    fn picker_keeps_tiny_edits() {
+        use egui::ecolor::Hsva;
+        let saved = [0.010, 0.0, 0.0, 1.0];
+        let before = Hsva::from_rgba_unmultiplied(0.010, 0.0, 0.0, 1.0);
+        let (_, color) = picked_color(
+            saved,
+            before,
+            Hsva {
+                v: 0.010_005,
+                ..before
+            },
+        )
+        .unwrap();
+        assert!((color[0] - 0.010_005).abs() < 1e-9, "{color:?}");
+    }
 
     #[test]
     fn count_label_pluralizes() {

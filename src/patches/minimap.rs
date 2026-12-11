@@ -54,6 +54,23 @@ impl MinimapStyle {
             edge: clamp(self.edge),
         }
     }
+
+    pub fn wall_brightness(&self) -> f32 {
+        self.edge[3] * EDGE_GAIN
+    }
+
+    pub fn set_wall_brightness(&mut self, brightness: f32) {
+        self.edge[3] = (f64::from(brightness) / f64::from(EDGE_GAIN)).clamp(0.0, 1.0) as f32;
+    }
+
+    /// The linear color the game draws in the middle of a wall.
+    pub fn wall_light(&self) -> [f32; 3] {
+        let [r, g, b, a] = self.edge;
+        // The blend shader's Uberblend scales color by this before it multiplies by alpha.
+        let blend = a / (a + 0.01) * (1.0 - a) + a;
+        let gain = EDGE_GAIN * a * blend;
+        [r, g, b].map(|channel| (channel * gain).min(1.0))
+    }
 }
 
 impl Default for MinimapStyle {
@@ -256,5 +273,51 @@ mod tests {
         .clamped();
         assert_eq!(style.reveal, 1.0);
         assert_eq!(style.walkable, [0.0, 0.5, 1.0, 1.0]);
+    }
+
+    #[test]
+    fn wall_brightness_round_trips_to_the_saved_alpha() {
+        let mut style = MinimapStyle::DEFAULT;
+        style.set_wall_brightness(style.wall_brightness());
+        assert_eq!(style, MinimapStyle::DEFAULT);
+        style.set_wall_brightness(1.2);
+        assert_eq!(style.edge[3], 0.1);
+        style.set_wall_brightness(0.0);
+        assert_eq!(style.edge, [1.0, 1.0, 1.0, 0.0]);
+    }
+
+    #[test]
+    fn wall_light_matches_the_blend_shader() {
+        let lerp = |from: f32, to: f32, t: f32| from + (to - from) * t;
+        for alpha in [0.0, 0.004, 0.02, 0.0833, 0.1, 0.37, 1.0] {
+            for color in [[1.0, 1.0, 1.0], [1.0, 0.216, 0.0], [0.1, 0.4, 0.05]] {
+                let style = MinimapStyle {
+                    edge: [color[0], color[1], color[2], alpha],
+                    ..MinimapStyle::DEFAULT
+                };
+                let expected = color.map(|channel| {
+                    let edge = channel * EDGE_GAIN;
+                    let weighted = edge * alpha / (alpha + 1e-2);
+                    (lerp(weighted, edge, alpha) * alpha).min(1.0)
+                });
+                for (got, want) in style.wall_light().into_iter().zip(expected) {
+                    assert!((got - want).abs() < 1e-5, "{color:?} at {alpha}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn wall_light_dims_then_washes_out() {
+        let with = |edge| MinimapStyle {
+            edge,
+            ..MinimapStyle::DEFAULT
+        };
+        assert_eq!(MinimapStyle::DEFAULT.wall_light(), [1.0; 3]);
+        assert_eq!(with([1.0, 1.0, 1.0, 0.0]).wall_light(), [0.0; 3]);
+        assert!(with([1.0, 1.0, 1.0, 0.03]).wall_light()[0] < 0.4);
+        assert!(with([1.0, 0.216, 0.0, 0.1]).wall_light()[1] < 0.3);
+        assert_eq!(with([1.0, 0.216, 0.0, 0.5]).wall_light(), [1.0, 1.0, 0.0]);
+        assert_eq!(with([1.0, 0.0, 0.0, 1.0]).wall_light(), [1.0, 0.0, 0.0]);
     }
 }

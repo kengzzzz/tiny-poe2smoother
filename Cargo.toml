@@ -21,6 +21,7 @@ tracing-subscriber = { version = "0.3.23", default-features = false, features = 
 
 [target.'cfg(windows)'.dependencies]
 eframe = { version = "0.37.0", default-features = false, features = [
+    "clipboard",
     "default_fonts",
     "glow",
     "persistence",
@@ -31,6 +32,7 @@ windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Syste
 [target.'cfg(not(windows))'.dependencies]
 eframe = { version = "0.37.0", default-features = false, features = [
     "accesskit",
+    "clipboard",
     "default_fonts",
     "glow",
     "persistence",

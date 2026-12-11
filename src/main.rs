@@ -144,6 +144,8 @@ struct GuiApp {
     show_game_running_dialog: bool,
     initialized: bool,
     window_fitted: bool,
+    zoom_reset_frame: Option<u64>,
+    min_size_scale: Option<f32>,
 }
 
 /// Lowercase copies keep per-keystroke filtering off the ~20k-entry catalog.
@@ -315,6 +317,8 @@ impl Default for GuiApp {
             show_game_running_dialog: false,
             initialized: false,
             window_fitted: false,
+            zoom_reset_frame: None,
+            min_size_scale: None,
         }
     }
 }
@@ -329,10 +333,6 @@ impl eframe::App for GuiApp {
             self.initialized = true;
             self.spawn_status();
         }
-        if !self.window_fitted {
-            self.window_fitted = fit_window_to_monitor(ctx);
-        }
-
         if self.catalogs_loading() {
             ctx.request_repaint_after(std::time::Duration::from_millis(250));
         }
@@ -344,6 +344,12 @@ impl eframe::App for GuiApp {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        // Both need a real screen rect, which only a frame has. Before the first frame and in a
+        // logic-only update it is a 10000 point placeholder.
+        let zoom_settled = self.settle_zoom_and_minimum(ui.ctx());
+        if zoom_settled && !self.window_fitted {
+            self.window_fitted = fit_window_to_monitor(ui.ctx());
+        }
         gui::views::draw(self, ui);
     }
 }
@@ -652,11 +658,44 @@ impl GuiApp {
 
     fn game_dir(&self) -> Option<PathBuf> {
         let trimmed = self.game_dir_input.trim();
-        if trimmed.is_empty() {
+        // Explorer's Copy as path wraps the folder in quotes, which Windows paths can't hold.
+        let unquoted = if cfg!(windows) {
+            trimmed
+                .strip_prefix('"')
+                .and_then(|rest| rest.strip_suffix('"'))
+                .unwrap_or(trimmed)
+        } else {
+            trimmed
+        };
+        if unquoted.is_empty() {
             None
         } else {
-            Some(PathBuf::from(trimmed))
+            Some(PathBuf::from(unquoted))
         }
+    }
+
+    /// egui saves its zoom between runs, and older versions let the keyboard change it.
+    /// Returns whether this frame's input is all at zoom 1.0. egui-winit samples the monitor
+    /// before a frame and egui rescales only the screen rect, so the frame after a reset is mixed.
+    fn settle_zoom_and_minimum(&mut self, ctx: &egui::Context) -> bool {
+        let frame = ctx.cumulative_frame_nr();
+        if ctx.zoom_factor().to_bits() != 1.0_f32.to_bits() {
+            ctx.set_zoom_factor(1.0);
+            self.zoom_reset_frame = Some(frame);
+            return false;
+        }
+        // egui-winit sets the minimum in pixels for one display scale, which can change before
+        // the first frame or later, and after a reset it also carried the old zoom.
+        let scale = ctx.native_pixels_per_point().unwrap_or(1.0);
+        if self.min_size_scale.replace(scale).map(f32::to_bits) != Some(scale.to_bits()) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(MIN_INNER_SIZE.into()));
+        }
+        let settled = self.zoom_reset_frame.is_none_or(|reset| frame >= reset + 2);
+        if !settled {
+            // eframe drops a repaint request two passes old, so a frame drawn twice loses it.
+            ctx.request_repaint();
+        }
+        settled
     }
 
     fn spawn_status(&mut self) {
@@ -1954,6 +1993,33 @@ mod tests {
         assert!(app.status.is_none());
         assert_eq!(app.message, "invalid install");
         assert_eq!(app.game_dir_input, "  invalid-custom-install  ");
+    }
+
+    #[test]
+    fn copy_as_path_quotes_are_ignored() {
+        let quoted = |windows: &'static str, other: &'static str| {
+            Some(if cfg!(windows) { windows } else { other })
+        };
+        for (input, expected) in [
+            (
+                r#""D:\Games\Path of Exile 2""#,
+                quoted(r"D:\Games\Path of Exile 2", r#""D:\Games\Path of Exile 2""#),
+            ),
+            (
+                "  \"D:\\PoE2\u{3000}\"  ",
+                quoted("D:\\PoE2\u{3000}", "\"D:\\PoE2\u{3000}\""),
+            ),
+            (r"D:\PoE2", Some(r"D:\PoE2")),
+            ("\u{a0}D:\\PoE2\u{3000}\t\r\n", Some(r"D:\PoE2")),
+            (r#""""#, if cfg!(windows) { None } else { Some(r#""""#) }),
+            (r#"""#, Some(r#"""#)),
+        ] {
+            let app = GuiApp {
+                game_dir_input: input.to_string(),
+                ..GuiApp::default()
+            };
+            assert_eq!(app.game_dir(), expected.map(PathBuf::from), "{input}");
+        }
     }
 
     #[test]

@@ -11,9 +11,14 @@
 - The game folder moved to the header. Click Change to pick another.
 - Lighting: the Sun & moon option is now called "Brighten dark areas". It never turned the sun off. It uses the game's default sun, which makes dark areas like Clearfell Encampment brighter.
 - Bloom, now called Glow, moved to Remove screen filters and now removes bloom in every area. Before, it only did something in a few hideouts and login screens. Your saved setup still removes bloom if it did before, and leaves it if it didn't. If you used Bloom without screen filters, Remove screen filters is now on with only Glow checked.
+- Minimap: walls have a brightness slider in place of opacity, and the wall color button shows the color with that brightness.
 
 ### Fixes
 - Minimap: unexplored areas no longer turn blue when Reveal is set around 50%.
+- Minimap: setting walls or floor to 0% no longer forgets their color.
+- The copy button in color pickers is no longer blank.
+- Copy and paste now work with other apps, so you can paste a game folder path.
+- Ctrl and + no longer zoom the window, which pushed buttons off screen.
 
 ## 0.8.1 - 2026-11-09
 

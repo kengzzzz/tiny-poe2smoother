@@ -1,7 +1,7 @@
 //! Whole-window layout checks at the real window sizes, read from the accessibility tree.
 
 use std::path::PathBuf;
-use std::sync::mpsc;
+use std::sync::{Arc, Mutex, mpsc};
 
 use eframe::egui;
 use egui::accesskit::Role;
@@ -10,7 +10,7 @@ use egui_kittest::kittest::{Queryable, by};
 use tiny_poe2smoother::app::{AppStatus, PatchState};
 use tiny_poe2smoother::install::InstallLayout;
 use tiny_poe2smoother::patches::{
-    EffectLevel, EffectSkillCatalogEntry, MtxCatalogEntry, PatchId, all_patches,
+    EffectLevel, EffectSkillCatalogEntry, MinimapStyle, MtxCatalogEntry, PatchId, all_patches,
 };
 
 use super::settings::GROUPS;
@@ -403,4 +403,385 @@ fn marked_option_says_why_on_hover() {
     harness.get_by_label("Embers and souls").hover();
     harness.run_steps(30);
     assert!(harness.query_by_label("Turned on by the preset").is_some());
+}
+
+fn minimap_open(edge: [f32; 4]) -> GuiApp {
+    let mut app = GuiApp {
+        active_group: GROUPS
+            .iter()
+            .position(|group| group.key == "map-camera")
+            .expect("map group"),
+        ..app()
+    };
+    app.selected_patches.insert(PatchId::Minimap);
+    app.minimap.edge = edge;
+    app
+}
+
+#[test]
+fn drawing_the_minimap_keeps_saved_colors() {
+    let walkable = [0.2, 0.4, 1.0, 0.0];
+    for (edge, brightness) in [
+        ([1.0, 0.5, 0.0, 0.0], "0%"),
+        ([0.2, 0.6, 1.0, 0.37], "444%"),
+    ] {
+        let mut app = minimap_open(edge);
+        app.minimap.walkable = walkable;
+        let harness = harness(app, MIN);
+        assert_eq!(harness.state().minimap.edge, edge);
+        assert_eq!(harness.state().minimap.walkable, walkable);
+        assert!(harness.query_by_label("Wall color").is_some());
+        assert!(harness.query_by_label(brightness).is_some(), "{brightness}");
+    }
+}
+
+/// The harness panics on a glyph no installed font has.
+#[test]
+fn minimap_color_pickers_draw_every_glyph() {
+    for button in ["Color", "Wall color"] {
+        let mut harness = harness(minimap_open(MinimapStyle::DEFAULT.edge), DEFAULT);
+        harness.get_by_label(button).click();
+        harness.run_steps(4);
+        assert!(harness.query_by_label("\u{1F4CB}").is_some(), "{button}");
+    }
+}
+
+#[test]
+fn minimap_reset_stays_put_while_wall_brightness_changes() {
+    let lefts: Vec<f32> = [0.0, 0.003, 0.03, 0.1, 0.37, 1.0]
+        .into_iter()
+        .map(|alpha| {
+            rect(
+                &harness(minimap_open([1.0, 0.216, 0.0, alpha]), MIN),
+                "Reset",
+            )
+            .left()
+        })
+        .collect();
+    assert!(lefts.iter().all(|&left| same(left, lefts[0])), "{lefts:?}");
+}
+
+#[test]
+fn opening_minimap_pickers_keeps_saved_colors() {
+    let gray = [0.12345, 0.12345, 0.12345, 0.4];
+    for button in ["Color", "Wall color"] {
+        let mut app = minimap_open(gray);
+        app.minimap.walkable = gray;
+        let mut harness = harness(app, DEFAULT);
+        harness.get_by_label(button).click();
+        harness.run_steps(4);
+        harness.key_press(egui::Key::Escape);
+        harness.run_steps(4);
+        assert_eq!(harness.state().minimap.walkable, gray, "{button}");
+        assert_eq!(harness.state().minimap.edge, gray, "{button}");
+    }
+}
+
+#[test]
+fn arrow_keys_step_a_wall_brightness_above_the_slider_range() {
+    let mut harness = harness(minimap_open([1.0, 1.0, 1.0, 0.37]), DEFAULT);
+    harness
+        .get_all_by_role(Role::Slider)
+        .last()
+        .expect("wall brightness slider")
+        .focus();
+    harness.run_steps(2);
+    harness.key_press(egui::Key::ArrowRight);
+    harness.run_steps(2);
+    assert!(harness.query_by_label("445%").is_some());
+}
+
+#[test]
+fn minimap_pickers_close_when_the_patch_turns_off() {
+    for button in ["Color", "Wall color"] {
+        let mut harness = harness(minimap_open(MinimapStyle::DEFAULT.edge), DEFAULT);
+        harness.get_by_label(button).click();
+        harness.run_steps(4);
+        assert!(harness.query_by_label("\u{1F4CB}").is_some(), "{button}");
+        harness
+            .state_mut()
+            .selected_patches
+            .remove(&PatchId::Minimap);
+        harness.run_steps(4);
+        assert!(harness.query_by_label("\u{1F4CB}").is_none(), "{button}");
+    }
+}
+
+/// One eframe update on a 1280x800 monitor. `Placed` adds the outer rect, and `Minimized`
+/// is a logic-only update.
+#[derive(Clone, Copy)]
+enum Step {
+    Frame(egui::Vec2, f32),
+    TwoPasses(egui::Vec2, f32),
+    Placed(egui::Vec2, egui::Rect),
+    Maximized(egui::Vec2),
+    Minimized,
+}
+
+/// Like egui-winit, it turns the window's pixels into points with the zoom from before the frame.
+/// Returns the commands and whether eframe would draw another frame without input.
+fn run_step(
+    ctx: &egui::Context,
+    app: &mut GuiApp,
+    frame: &mut eframe::Frame,
+    step: Step,
+) -> (Vec<egui::ViewportCommand>, bool) {
+    use eframe::App as _;
+    let (window, scale, two_passes, outer) = match step {
+        Step::Frame(window, scale) => (window, scale, false, None),
+        Step::Maximized(window) => (window, 1.0, false, None),
+        Step::TwoPasses(window, scale) => (window, scale, true, None),
+        Step::Placed(window, outer) => (window, 1.0, false, Some(outer)),
+        Step::Minimized => {
+            let mut input = egui::RawInput::default();
+            if let Some(viewport) = input.viewports.get_mut(&egui::ViewportId::ROOT) {
+                viewport.monitor_size = Some(egui::vec2(1280.0, 800.0));
+                viewport.minimized = Some(true);
+            }
+            let output = ctx.run_logic(&input, |ctx| app.logic(ctx, frame));
+            return (
+                output.viewport_commands.into_values().flatten().collect(),
+                false,
+            );
+        }
+    };
+    let pixels_per_point = ctx.zoom_factor() * scale;
+    let mut input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            window / pixels_per_point,
+        )),
+        ..Default::default()
+    };
+    if let Some(viewport) = input.viewports.get_mut(&egui::ViewportId::ROOT) {
+        viewport.native_pixels_per_point = Some(scale);
+        viewport.monitor_size = Some(egui::vec2(1280.0, 800.0) / pixels_per_point);
+        viewport.maximized = Some(matches!(step, Step::Maximized(_)));
+        viewport.outer_rect = outer.map(|outer| {
+            egui::Rect::from_min_max(outer.min / pixels_per_point, outer.max / pixels_per_point)
+        });
+    }
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let sink = Arc::clone(&requests);
+    ctx.set_request_repaint_callback(move |info| {
+        if info.delay.is_zero() {
+            sink.lock().unwrap().push(info.current_cumulative_pass_nr);
+        }
+    });
+    let output = ctx.run_ui(input, |ui| {
+        app.ui(ui, frame);
+        if two_passes && ui.ctx().current_pass_index() == 0 {
+            ui.ctx().request_discard("test");
+        }
+    });
+    let commands = output
+        .viewport_output
+        .get(&egui::ViewportId::ROOT)
+        .map(|viewport| viewport.commands.clone())
+        .unwrap_or_default();
+    output.drop_without_applying_deltas();
+    // eframe drops a request made more than one pass before the current pass.
+    let now = ctx.cumulative_pass_nr();
+    let repaint = requests
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|&pass| now == pass || now == pass + 1);
+    (commands, repaint)
+}
+
+/// A size command with the step that sent it and the zoom egui-winit converts it with.
+#[derive(Debug, PartialEq)]
+enum Sized {
+    Min(usize, egui::Vec2, u32),
+    Inner(usize, egui::Vec2, u32),
+    Outer(usize, egui::Pos2, u32),
+}
+
+fn size_commands(ctx: &egui::Context, app: &mut GuiApp, steps: &[Step]) -> Vec<Sized> {
+    let mut frame = eframe::Frame::_new_kittest();
+    let mut sized = Vec::new();
+    for (index, &step) in steps.iter().enumerate() {
+        for command in run_step(ctx, app, &mut frame, step).0 {
+            let zoom = ctx.zoom_factor().to_bits();
+            match command {
+                egui::ViewportCommand::MinInnerSize(size) => {
+                    sized.push(Sized::Min(index, size, zoom));
+                }
+                egui::ViewportCommand::InnerSize(size) => {
+                    sized.push(Sized::Inner(index, size, zoom));
+                }
+                egui::ViewportCommand::OuterPosition(position) => {
+                    sized.push(Sized::Outer(index, position, zoom));
+                }
+                _ => {}
+            }
+        }
+        if !matches!(step, Step::Minimized) {
+            let width = ctx.input(|input| input.viewport_rect().width());
+            assert!(width < 2000.0, "step {index}: screen width {width}");
+        }
+    }
+    sized
+}
+
+fn context_with_zoom(zoom: f32) -> egui::Context {
+    let ctx = egui::Context::default();
+    ctx.memory_mut(|memory| memory.options.zoom_factor = zoom);
+    theme::install_fonts(&ctx);
+    theme::install_style(&ctx);
+    ctx
+}
+
+const TALL: egui::Vec2 = egui::vec2(980.0, 760.0);
+const FITTED: egui::Vec2 = egui::vec2(980.0, 690.0);
+const ONE: u32 = 0x3f80_0000;
+
+fn unfitted() -> GuiApp {
+    GuiApp {
+        window_fitted: false,
+        ..app()
+    }
+}
+
+/// eframe creates the app before its first frame, unlike `Harness::build_eframe`.
+#[test]
+fn a_saved_zoom_resets_before_the_window_is_fitted() {
+    for saved_zoom in [1.2, 0.7, 1.0] {
+        let ctx = context_with_zoom(saved_zoom);
+        let sized = size_commands(&ctx, &mut unfitted(), &[Step::Frame(TALL, 1.0); 5]);
+        assert_eq!(ctx.zoom_factor().to_bits(), ONE);
+        let expected = if saved_zoom > 1.1 || saved_zoom < 0.9 {
+            vec![
+                Sized::Min(1, MIN_INNER_SIZE.into(), ONE),
+                Sized::Inner(2, FITTED, ONE),
+            ]
+        } else {
+            vec![
+                Sized::Min(0, MIN_INNER_SIZE.into(), ONE),
+                Sized::Inner(0, FITTED, ONE),
+            ]
+        };
+        assert_eq!(sized, expected, "zoom {saved_zoom}");
+    }
+}
+
+#[test]
+fn minimized_updates_pause_the_zoom_reset() {
+    let ctx = context_with_zoom(1.2);
+    let frame = Step::Frame(TALL, 1.0);
+    let steps = [frame, Step::Minimized, frame, Step::Minimized, frame, frame];
+    assert_eq!(
+        size_commands(&ctx, &mut unfitted(), &steps),
+        vec![
+            Sized::Min(2, MIN_INNER_SIZE.into(), ONE),
+            Sized::Inner(4, FITTED, ONE),
+        ]
+    );
+}
+
+#[test]
+fn a_second_layout_pass_does_not_fit_on_the_mixed_frame() {
+    let ctx = context_with_zoom(1.2);
+    let steps = [
+        Step::Frame(TALL, 1.0),
+        Step::TwoPasses(TALL, 1.0),
+        Step::Frame(TALL, 1.0),
+    ];
+    assert_eq!(
+        size_commands(&ctx, &mut unfitted(), &steps),
+        vec![
+            Sized::Min(1, MIN_INNER_SIZE.into(), ONE),
+            Sized::Inner(2, FITTED, ONE),
+        ]
+    );
+}
+
+#[test]
+fn the_minimum_follows_the_display_scale() {
+    let window = egui::vec2(980.0, 680.0);
+    let steps = [
+        Step::Frame(window, 1.0),
+        Step::Frame(window, 1.0),
+        Step::Frame(window, 1.0),
+        Step::Frame(window, 1.5),
+        Step::Frame(window, 1.5),
+    ];
+    let after_reset = size_commands(&context_with_zoom(1.2), &mut app(), &steps);
+    assert_eq!(
+        after_reset,
+        vec![
+            Sized::Min(1, MIN_INNER_SIZE.into(), ONE),
+            Sized::Min(3, MIN_INNER_SIZE.into(), ONE),
+        ]
+    );
+    let fresh = size_commands(&context_with_zoom(1.0), &mut app(), &steps);
+    assert_eq!(
+        fresh,
+        vec![
+            Sized::Min(0, MIN_INNER_SIZE.into(), ONE),
+            Sized::Min(3, MIN_INNER_SIZE.into(), ONE),
+        ]
+    );
+}
+
+#[test]
+fn a_tall_window_shrinks_and_moves_above_the_taskbar() {
+    let outer = egui::Rect::from_min_size(egui::pos2(100.0, 60.0), TALL + egui::vec2(16.0, 40.0));
+    assert_eq!(
+        size_commands(
+            &context_with_zoom(1.0),
+            &mut unfitted(),
+            &[Step::Placed(TALL, outer)]
+        ),
+        vec![
+            Sized::Min(0, MIN_INNER_SIZE.into(), ONE),
+            Sized::Inner(0, FITTED, ONE),
+            Sized::Outer(0, egui::pos2(100.0, 14.0), ONE),
+        ]
+    );
+}
+
+#[test]
+fn window_fit_waits_for_a_real_frame() {
+    let ctx = context_with_zoom(1.0);
+    let mut app = unfitted();
+    let sized = size_commands(&ctx, &mut app, &[Step::Minimized]);
+    assert!(sized.is_empty() && !app.window_fitted);
+    let sized = size_commands(&ctx, &mut app, &[Step::Frame(TALL, 1.0)]);
+    assert_eq!(
+        sized,
+        vec![
+            Sized::Min(0, MIN_INNER_SIZE.into(), ONE),
+            Sized::Inner(0, FITTED, ONE),
+        ]
+    );
+    assert!(app.window_fitted);
+}
+
+/// Resizing would un-maximize it, and a later fit could resize a snapped or tiled window.
+#[test]
+fn a_maximized_start_is_never_resized() {
+    let steps = [Step::Maximized(TALL), Step::Frame(TALL, 1.0)];
+    let mut app = unfitted();
+    assert_eq!(
+        size_commands(&context_with_zoom(1.0), &mut app, &steps),
+        vec![Sized::Min(0, MIN_INNER_SIZE.into(), ONE)]
+    );
+    assert!(app.window_fitted);
+}
+
+#[test]
+fn frames_keep_coming_until_the_window_is_fitted() {
+    let ctx = context_with_zoom(1.2);
+    let mut app = unfitted();
+    let mut frame = eframe::Frame::_new_kittest();
+    for index in 0..3 {
+        let (commands, repaint) = run_step(&ctx, &mut app, &mut frame, Step::TwoPasses(TALL, 1.0));
+        let fitted = commands
+            .iter()
+            .any(|command| matches!(command, egui::ViewportCommand::InnerSize(_)));
+        assert_eq!(fitted, index == 2, "frame {index}");
+        assert!(fitted || repaint, "frame {index} asked for no next frame");
+    }
 }
