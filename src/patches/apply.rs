@@ -44,6 +44,7 @@ pub fn compute_patch_set(
     let ctx = TransformCtx {
         zoom: params.zoom,
         minimap: &params.minimap,
+        monster_icons: &params.monster_icons,
         options: &params.options,
         color: color_matcher.as_ref(),
         effects: effects_filter.as_ref(),

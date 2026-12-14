@@ -19,10 +19,10 @@ use tiny_poe2smoother::app::{
 use tiny_poe2smoother::install::display_path;
 use tiny_poe2smoother::patches::{
     ColorModEntry, EffectLevel, EffectSkillCatalogEntry, EffectSkillOverride, MinimapStyle,
-    MonsterEffectCatalogEntry, MonsterEffectOverride, MtxCatalogEntry, OtherEffectCatalogEntry,
-    PatchId, PatchOptions, PatchParams, ProfileInfo, SAVED_SETTINGS_VERSION, all_patches,
-    all_profiles, default_color_mods, display_stat_text, merge_with_defaults, parse_saved_patches,
-    patch_info,
+    MonsterEffectCatalogEntry, MonsterEffectOverride, MonsterIconStyle, MtxCatalogEntry,
+    OtherEffectCatalogEntry, PatchId, PatchOptions, PatchParams, ProfileInfo,
+    SAVED_SETTINGS_VERSION, all_patches, all_profiles, default_color_mods, display_stat_text,
+    merge_with_defaults, parse_saved_patches, patch_info,
 };
 
 const PREFS_KEY: &str = "tiny-poe2smoother.gui.v1";
@@ -87,6 +87,7 @@ struct GuiApp {
     options: PatchOptions,
     zoom: f64,
     minimap: MinimapStyle,
+    monster_icons: MonsterIconStyle,
     active_group: usize,
     settings_search: String,
     editing_folder: bool,
@@ -224,6 +225,8 @@ struct GuiPrefs {
     zoom: f64,
     #[serde(default)]
     minimap: MinimapStyle,
+    #[serde(default)]
+    monster_icons: MonsterIconStyle,
     /// Read only, to open the matching group after an upgrade.
     #[serde(default, skip_serializing)]
     active_category: usize,
@@ -260,6 +263,7 @@ impl Default for GuiApp {
             options: default_profile.options(),
             zoom: 2.4,
             minimap: MinimapStyle::DEFAULT,
+            monster_icons: MonsterIconStyle::DEFAULT,
             active_group: 0,
             settings_search: String::new(),
             editing_folder: false,
@@ -462,6 +466,7 @@ impl GuiApp {
             options,
             zoom: prefs.zoom.clamp(1.2, 2.4),
             minimap: prefs.minimap.clamped(),
+            monster_icons: prefs.monster_icons,
             active_group: gui::settings::group_index(&prefs.active_group)
                 .unwrap_or_else(|| gui::settings::group_for_old_category(prefs.active_category)),
             color_mods,
@@ -489,6 +494,7 @@ impl GuiApp {
             options: self.options.clone(),
             zoom: self.zoom,
             minimap: self.minimap,
+            monster_icons: self.monster_icons,
             active_category: 0,
             active_group: gui::settings::GROUPS
                 .get(self.active_group)
@@ -637,6 +643,7 @@ impl GuiApp {
             params: PatchParams {
                 zoom: self.zoom,
                 minimap: self.minimap,
+                monster_icons: self.monster_icons,
                 options: self.options.clone(),
                 color_mods: self.color_mods.clone(),
                 effect_skills: self.effect_skill_overrides(),
@@ -1825,7 +1832,7 @@ fn mtx_catalog_rows(entries: &[MtxCatalogEntry]) -> Vec<MtxRow> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tiny_poe2smoother::patches::patch_options;
+    use tiny_poe2smoother::patches::{IconColor, IconShape, IconSize, MonsterIcon, patch_options};
 
     fn patched_status(game_dir: PathBuf) -> AppStatus {
         AppStatus {
@@ -2145,10 +2152,18 @@ mod tests {
         let mut app = GuiApp::default();
         app.options.set(PatchId::Light, "player_light", false);
         app.minimap.reveal = 0.5;
+        app.monster_icons.magic = MonsterIcon {
+            game: false,
+            size: IconSize::Medium,
+            color: IconColor::Cyan,
+            shape: IconShape::Moon,
+        };
+        app.monster_icons.rare.game = true;
         app.active_group = 3;
         let restored = GuiApp::from_prefs(app.prefs());
         assert_eq!(restored.options, app.options);
         assert_eq!(restored.minimap, app.minimap);
+        assert_eq!(restored.monster_icons, app.monster_icons);
         assert_eq!(restored.active_group, 3);
         assert_eq!(restored.selected_patches, app.selected_patches);
     }
@@ -2225,6 +2240,7 @@ mod tests {
         let request = app.patch_request().unwrap();
         assert_eq!(request.params.options, app.options);
         assert_eq!(request.params.minimap, app.minimap);
+        assert_eq!(request.params.monster_icons, app.monster_icons);
     }
 
     #[test]

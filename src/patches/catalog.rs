@@ -2,6 +2,7 @@ use super::color_mods::{ColorModEntry, default_color_mods};
 use super::effect_skills::EffectSkillOverride;
 use super::minimap::MinimapStyle;
 use super::monster_effects::MonsterEffectOverride;
+use super::monster_icons::MonsterIconStyle;
 use crate::bundle::BundleFile;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -26,6 +27,7 @@ pub enum PatchId {
     ColorMods,
     CompactModLines,
     MonsterHpBar,
+    MonsterIcons,
 }
 
 #[derive(Debug, Clone)]
@@ -118,6 +120,7 @@ fn option_default(patch: PatchId, key: &str) -> bool {
 pub struct PatchParams {
     pub zoom: f64,
     pub minimap: MinimapStyle,
+    pub monster_icons: MonsterIconStyle,
     pub options: PatchOptions,
     pub color_mods: Vec<ColorModEntry>,
     /// Full scopes from the Skills and Others tabs, which also protect their particles.
@@ -132,6 +135,7 @@ impl Default for PatchParams {
         Self {
             zoom: 2.4,
             minimap: MinimapStyle::default(),
+            monster_icons: MonsterIconStyle::default(),
             options: PatchOptions::default(),
             color_mods: default_color_mods(),
             effect_skills: Vec::new(),
@@ -251,6 +255,12 @@ pub fn all_patches() -> &'static [PatchInfo] {
             title: "Always show monster health bars",
             description: "Always show monster health bars.",
         },
+        PatchInfo {
+            id: PatchId::MonsterIcons,
+            name: "monster-icons",
+            title: "Mark monsters on the minimap",
+            description: "Only monsters within the minimap's range.",
+        },
     ]
 }
 
@@ -340,6 +350,25 @@ const COMPACT_MOD_LINES_OPTIONS: &[PatchOption] = &[
     ),
 ];
 
+const MONSTER_ICON_OPTIONS: &[PatchOption] = &[
+    PatchOption {
+        key: "normal",
+        label: "Normal",
+        description: "White-named monsters.",
+        default: false,
+        extra: false,
+    },
+    PatchOption {
+        key: "magic",
+        label: "Magic",
+        description: "Blue-named monsters.",
+        default: false,
+        extra: false,
+    },
+    on("rare", "Rare", "Yellow-named monsters."),
+    on("unique", "Unique", "Orange-named monsters."),
+];
+
 const MTX_OPTIONS: &[PatchOption] = &[PatchOption {
     key: "town_portals",
     label: "Town portals",
@@ -355,6 +384,7 @@ pub fn patch_options(id: PatchId) -> &'static [PatchOption] {
         PatchId::PostProcess => POST_PROCESS_OPTIONS,
         PatchId::CompactModLines => COMPACT_MOD_LINES_OPTIONS,
         PatchId::MtxSoft => MTX_OPTIONS,
+        PatchId::MonsterIcons => MONSTER_ICON_OPTIONS,
         _ => &[],
     }
 }

@@ -10,7 +10,8 @@ use egui_kittest::kittest::{Queryable, by};
 use tiny_poe2smoother::app::{AppStatus, PatchState};
 use tiny_poe2smoother::install::InstallLayout;
 use tiny_poe2smoother::patches::{
-    EffectLevel, EffectSkillCatalogEntry, MinimapStyle, MtxCatalogEntry, PatchId, all_patches,
+    EffectLevel, EffectSkillCatalogEntry, IconColor, IconShape, MinimapStyle, MtxCatalogEntry,
+    PatchId, all_patches,
 };
 
 use super::settings::GROUPS;
@@ -505,6 +506,77 @@ fn minimap_pickers_close_when_the_patch_turns_off() {
         harness.run_steps(4);
         assert!(harness.query_by_label("\u{1F4CB}").is_none(), "{button}");
     }
+}
+
+fn monster_icons_open() -> GuiApp {
+    let mut app = GuiApp {
+        active_group: GROUPS
+            .iter()
+            .position(|group| group.key == "map-camera")
+            .expect("map group"),
+        ..app()
+    };
+    app.selected_patches.insert(PatchId::MonsterIcons);
+    app
+}
+
+fn inside(rect: egui::Rect, [width, height]: [f32; 2]) -> bool {
+    rect.left() >= 0.0 && rect.top() >= 0.0 && rect.right() <= width && rect.bottom() <= height
+}
+
+#[test]
+fn monster_icon_picker_edits_the_style_and_fits_the_window() {
+    let mut harness = harness(monster_icons_open(), MIN);
+    harness.get_by_label("Rare icon").click();
+    harness.run_steps(4);
+    for label in ["Game icon", "Large", "Purple", "Upside-down house"] {
+        let rect = rect(&harness, label);
+        assert!(inside(rect, MIN), "{label} at {rect:?}");
+    }
+    harness.get_by_label("Kite").click();
+    harness.run_steps(2);
+    harness.get_by_label("Cyan").click();
+    harness.run_steps(2);
+    let rare = harness.state().monster_icons.rare;
+    assert_eq!((rare.shape, rare.color), (IconShape::Kite, IconColor::Cyan));
+    assert!(
+        harness.query_by_label("Kite").is_some(),
+        "picker stays open"
+    );
+}
+
+#[test]
+fn only_rare_and_unique_offer_the_game_icon() {
+    for (button, game) in [
+        ("Normal icon", false),
+        ("Magic icon", false),
+        ("Rare icon", true),
+        ("Unique icon", true),
+    ] {
+        let mut harness = harness(monster_icons_open(), DEFAULT);
+        harness.get_by_label(button).click();
+        harness.run_steps(4);
+        assert!(harness.query_by_label("Kite").is_some(), "{button}");
+        assert_eq!(
+            harness.query_by_label("Game icon").is_some(),
+            game,
+            "{button}"
+        );
+    }
+}
+
+#[test]
+fn monster_icon_picker_closes_when_the_patch_turns_off() {
+    let mut harness = harness(monster_icons_open(), DEFAULT);
+    harness.get_by_label("Unique icon").click();
+    harness.run_steps(4);
+    assert!(harness.query_by_label("Kite").is_some());
+    harness
+        .state_mut()
+        .selected_patches
+        .remove(&PatchId::MonsterIcons);
+    harness.run_steps(4);
+    assert!(harness.query_by_label("Kite").is_none());
 }
 
 /// One eframe update on a 1280x800 monitor. `Placed` adds the outer rect, and `Minimized`

@@ -8,6 +8,7 @@ mod effect_dependencies;
 mod effect_skills;
 mod minimap;
 mod monster_effects;
+mod monster_icons;
 mod mtx_effects;
 mod other_effects;
 mod targeting;
@@ -33,6 +34,7 @@ pub use minimap::MinimapStyle;
 pub use monster_effects::{
     MonsterEffectCatalogEntry, MonsterEffectOverride, build_monster_effect_catalog,
 };
+pub use monster_icons::{IconColor, IconShape, IconSize, MonsterIcon, MonsterIconStyle, Rarity};
 pub use mtx_effects::{MtxCatalogEntry, build_mtx_catalog};
 pub use other_effects::{OtherEffectCatalogEntry, build_other_effect_catalog};
 pub(crate) use text::decode_utf16;

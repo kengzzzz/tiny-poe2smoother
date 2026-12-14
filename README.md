@@ -13,7 +13,7 @@ Pick a preset or choose settings yourself. Settings are grouped by what you want
 | See clearly | No fog, rain, clouds, or weather particles. No dark edges, blur, glow, or chill and low life filters. Brighter dark areas. No Delirium fog |
 | Fewer effects | Fewer skill and monster effects. No MTX effects, which also covers some unique item visuals |
 | More FPS | No shadows, fewer lighting extras, no particles, and a mode that hides the world but keeps the UI |
-| Map and camera | Camera zoom (1.2× to 2.4×), minimap reveal with custom colors, no Atlas fog |
+| Map and camera | Camera zoom (1.2× to 2.4×), minimap reveal with custom colors, monster icons on the minimap, no Atlas fog |
 | Items and UI | Colored mod text, shorter Alt tooltips (English client), always visible health bars |
 | Sound | Mute effect sounds, or only skill or monster sounds |
 

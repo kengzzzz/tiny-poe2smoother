@@ -1,10 +1,11 @@
 use eframe::egui;
 use tiny_poe2smoother::app::{AppStatus, PatchState, repair_hint};
 use tiny_poe2smoother::install::{InstallLayout, display_path, is_game_running};
-use tiny_poe2smoother::patches::{MinimapStyle, PatchId, all_profiles};
+use tiny_poe2smoother::patches::{MinimapStyle, PatchId, PatchOption, Rarity, all_profiles};
 
 use super::editors;
 use super::icon;
+use super::icon_picker;
 use super::settings::{self, GROUPS, Setting};
 use super::theme::{self, palette};
 use super::widgets::{self, small_action};
@@ -464,7 +465,10 @@ fn draw_setting(app: &mut GuiApp, ui: &mut egui::Ui, group: usize, row: usize) {
     });
 
     let on = setting.is_on(&app.selected_patches, &app.options);
-    if setting.sub_options().next().is_some() {
+    if setting.patch == PatchId::MonsterIcons {
+        ui.add_space(6.0);
+        ui.add_enabled_ui(on, |ui| draw_monster_icon_options(app, ui, setting));
+    } else if setting.sub_options().next().is_some() {
         ui.add_space(6.0);
         ui.add_enabled_ui(on && !included, |ui| draw_sub_options(app, ui, setting));
     }
@@ -514,32 +518,61 @@ fn draw_row_action(app: &mut GuiApp, ui: &mut egui::Ui, setting: &Setting, inclu
 }
 
 fn draw_sub_options(app: &mut GuiApp, ui: &mut egui::Ui, setting: &Setting) {
-    let patch = setting.patch;
     widgets::indented(ui, |ui| {
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 16.0;
             for option in setting.sub_options() {
-                let mut enabled = app.options.enabled(patch, option.key);
-                let label = egui::RichText::new(option.label)
-                    .size(12.5)
-                    .color(palette::TEXT_SOFT);
-                let marked = app
-                    .preset_change
-                    .as_ref()
-                    .is_some_and(|change| change.changes.options_on.contains(&(patch, option.key)));
-                let response =
-                    widgets::marked_checkbox(ui, &mut enabled, label, option.description, marked);
-                if response.changed() {
-                    setting.set_option(
-                        option.key,
-                        enabled,
-                        &mut app.selected_patches,
-                        &mut app.options,
-                    );
-                }
+                sub_option_checkbox(app, ui, setting, option);
             }
         });
     });
+}
+
+/// Each rarity keeps its checkbox and icon button together when the row wraps.
+fn draw_monster_icon_options(app: &mut GuiApp, ui: &mut egui::Ui, setting: &Setting) {
+    widgets::indented(ui, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 20.0;
+            // The icon buttons are taller than a checkbox, so every pair shares their height.
+            ui.set_row_height(24.0);
+            for option in setting.sub_options() {
+                let Some(rarity) = Rarity::from_key(option.key) else {
+                    continue;
+                };
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    sub_option_checkbox(app, ui, setting, option);
+                    icon_picker::icon_button(ui, rarity, app.monster_icons.get_mut(rarity));
+                });
+            }
+        });
+    });
+}
+
+fn sub_option_checkbox(
+    app: &mut GuiApp,
+    ui: &mut egui::Ui,
+    setting: &Setting,
+    option: &PatchOption,
+) {
+    let patch = setting.patch;
+    let mut enabled = app.options.enabled(patch, option.key);
+    let label = egui::RichText::new(option.label)
+        .size(12.5)
+        .color(palette::TEXT_SOFT);
+    let marked = app
+        .preset_change
+        .as_ref()
+        .is_some_and(|change| change.changes.options_on.contains(&(patch, option.key)));
+    let response = widgets::marked_checkbox(ui, &mut enabled, label, option.description, marked);
+    if response.changed() {
+        setting.set_option(
+            option.key,
+            enabled,
+            &mut app.selected_patches,
+            &mut app.options,
+        );
+    }
 }
 
 fn draw_zoom_row(app: &mut GuiApp, ui: &mut egui::Ui) {

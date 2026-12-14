@@ -65,7 +65,7 @@ pub(super) fn exact_patch_targets(patch: PatchId) -> &'static [&'static str] {
         PatchId::AtlasFog => &["metadata/materials/environment/worldmap/worldmap_fogofwar.fxgraph"],
         PatchId::PostProcess => &["shaders/postprocessuber.hlsl"],
         PatchId::CompactModLines => &[CLIENT_STRINGS_PATH],
-        PatchId::MonsterHpBar => &["metadata/monsters/monster.ot"],
+        PatchId::MonsterHpBar | PatchId::MonsterIcons => &["metadata/monsters/monster.ot"],
         PatchId::BlackScreen => &[
             "shaders/postprocessuber.hlsl",
             "shaders/bloomcutoff.hlsl",
@@ -94,6 +94,7 @@ pub(super) fn patch_targets_path(patch: PatchId, path: &str) -> bool {
         | PatchId::PostProcess
         | PatchId::CompactModLines
         | PatchId::MonsterHpBar
+        | PatchId::MonsterIcons
         | PatchId::BlackScreen => exact_patch_targets(patch)
             .iter()
             .any(|target| eq_path_ci(path, target)),
@@ -183,7 +184,9 @@ pub(super) fn patch_applies_path(patch: PatchId, path: &str) -> bool {
             starts_with_path_ci(path, "metadata/effects/microtransactions")
                 && is_metadata_effect_ext(path)
         }
-        PatchId::MonsterHpBar => eq_path_ci(path, "metadata/monsters/monster.ot"),
+        PatchId::MonsterHpBar | PatchId::MonsterIcons => {
+            eq_path_ci(path, "metadata/monsters/monster.ot")
+        }
         PatchId::PostProcess | PatchId::CompactModLines | PatchId::BlackScreen => {
             exact_patch_targets(patch)
                 .iter()

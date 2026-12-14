@@ -99,7 +99,20 @@ pub fn color_swatch(ui: &mut egui::Ui, color: egui::Color32, selected: bool) -> 
             egui::StrokeKind::Outside,
         );
     }
+    if response.has_focus() {
+        focus_ring(painter, rect, 4.0);
+    }
     response
+}
+
+/// Drawn outside a widget's own border, so focus stays visible on a selected item too.
+pub fn focus_ring(painter: &egui::Painter, rect: egui::Rect, radius: f32) {
+    painter.rect_stroke(
+        rect.expand(2.5),
+        radius + 2.5,
+        egui::Stroke::new(1.5, palette::ACCENT_HOVER),
+        egui::StrokeKind::Outside,
+    );
 }
 
 pub fn tinted(color: egui::Color32, alpha: u8) -> egui::Color32 {

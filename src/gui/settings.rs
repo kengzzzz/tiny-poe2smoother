@@ -102,6 +102,10 @@ pub const GROUPS: &[Group] = &[
         settings: &[
             whole(PatchId::Camera, "camera zoom"),
             whole(PatchId::Minimap, "minimap map colors floor walls"),
+            whole(
+                PatchId::MonsterIcons,
+                "minimap monster icons markers rare unique magic normal",
+            ),
             whole(PatchId::AtlasFog, "atlas fog of war"),
         ],
     },
@@ -217,12 +221,15 @@ impl Setting {
                     }
                 }
             }
+            // A row turned back on from nothing checked gets its defaults, or every part when
+            // no part is on by default.
             if !self
                 .owned_parts()
                 .any(|option| options.enabled(patch, option.key))
             {
+                let has_default = self.owned_parts().any(|option| option.default);
                 for option in self.owned_parts() {
-                    options.set(patch, option.key, true);
+                    options.set(patch, option.key, option.default || !has_default);
                 }
             }
             selected.insert(patch);
@@ -470,6 +477,25 @@ mod tests {
         for option in patch_options(PatchId::PostProcess) {
             assert!(options.enabled(PatchId::PostProcess, option.key));
         }
+    }
+
+    #[test]
+    fn turning_monster_icons_back_on_restores_its_default_rarities() {
+        let mut selected = HashSet::new();
+        let mut options = PatchOptions::new();
+        let icons = setting("Mark monsters on the minimap");
+        icons.set_on(true, &mut selected, &mut options);
+        icons.set_option("rare", false, &mut selected, &mut options);
+        icons.set_option("unique", false, &mut selected, &mut options);
+        assert!(!selected.contains(&PatchId::MonsterIcons));
+
+        icons.set_on(true, &mut selected, &mut options);
+        let on: Vec<&str> = patch_options(PatchId::MonsterIcons)
+            .iter()
+            .filter(|option| options.enabled(PatchId::MonsterIcons, option.key))
+            .map(|option| option.key)
+            .collect();
+        assert_eq!(on, ["rare", "unique"]);
     }
 
     #[test]
