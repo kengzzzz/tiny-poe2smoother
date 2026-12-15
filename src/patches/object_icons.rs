@@ -803,13 +803,19 @@ impl<'a> Planner<'a> {
             if seen.len() == MAX_CHAIN || !seen.insert(parent_key.as_str()) {
                 continue;
             }
-            match parent.handler(component, handler) {
-                Some(own) => {
+            if parent.defines(component, handler) {
+                // A handler written more than once keeps every copy.
+                for own in parent
+                    .handlers
+                    .iter()
+                    .filter(|own| own.component == component && own.name == handler)
+                {
                     if !bodies.contains(&own.body.as_str()) {
                         bodies.push(own.body.as_str());
                     }
                 }
-                None => stack.extend(parent.parents.iter().rev().map(String::as_str)),
+            } else {
+                stack.extend(parent.parents.iter().rev().map(String::as_str));
             }
         }
         bodies
@@ -1370,12 +1376,6 @@ const fn is_ident(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || byte == b'_'
 }
 
-fn find_block(text: &str, mask: &[bool], range: Range<usize>, name: &str) -> Option<Block> {
-    blocks(text, mask, range)?
-        .into_iter()
-        .find(|block| &text[block.name.clone()] == name)
-}
-
 fn scan_template(path: &str, text: &str) -> Option<Template> {
     let mask = code_mask(text);
     let top = blocks(text, &mask, 0..text.len())?;
@@ -1549,16 +1549,6 @@ fn handlers<'t>(
         .collect();
     out.extend(quoted_handlers(text, mask, component.inner()));
     Some(out)
-}
-
-fn find_handler(text: &str, mask: &[bool], component: &Block, name: &str) -> Option<Slot> {
-    if let Some(block) = find_block(text, mask, component.inner(), name) {
-        return Some(Slot::Block(block));
-    }
-    quoted_handlers(text, mask, component.inner())
-        .into_iter()
-        .find(|(found, _)| *found == name)
-        .map(|(_, code)| Slot::Quoted(code))
 }
 
 /// `name = "code"` handlers directly inside `range`.
@@ -1751,9 +1741,13 @@ fn mirror_calls(text: &str, hide_on_set: &[String]) -> Option<String> {
     Some(out)
 }
 
-/// Adds `insert.code` to the start of a client handler, creating the handler, its component
-/// or the client block when missing.
+/// Adds `insert.code` to the start of every copy of a client handler, creating the handler,
+/// its component or the client block when missing.
 fn insert_code(text: &str, insert: &Insert) -> Option<String> {
+    let slots = client_handler_slots(text, insert.component, insert.handler)?;
+    if !slots.is_empty() {
+        return Some(insert_into_slots(text, slots, &insert.code));
+    }
     let mask = code_mask(text);
     let top = blocks(text, &mask, 0..text.len())?;
     let handler_block = || {
@@ -1789,15 +1783,23 @@ fn insert_code(text: &str, insert: &Insert) -> Option<String> {
                 .filter(|block| &text[block.name.clone()] == insert.component),
         );
     }
-    // A component written twice may hold the handler in a later block.
-    let found = components.iter().find_map(|component| {
-        find_handler(text, &mask, component, insert.handler).map(|slot| (component, slot))
-    });
-    Some(match (components.first(), found) {
-        (None, _) => splice(text, client.open + 1, &component_block()),
-        (Some(component), None) => splice(text, component.open + 1, &handler_block()),
-        (Some(_), Some((_, slot))) => insert_into_slot(text, &slot, &insert.code),
+    Some(match components.first() {
+        None => splice(text, client.open + 1, &component_block()),
+        Some(component) => splice(text, component.open + 1, &handler_block()),
     })
+}
+
+/// Inserts from the last copy back, so earlier offsets stay valid.
+fn insert_into_slots(text: &str, mut slots: Vec<Slot>, code: &str) -> String {
+    slots.sort_by_key(|slot| match slot {
+        Slot::Block(block) => block.open,
+        Slot::Quoted(range) => range.start,
+    });
+    let mut out = text.to_string();
+    for slot in slots.iter().rev() {
+        out = insert_into_slot(&out, slot, code);
+    }
+    out
 }
 
 fn insert_into_slot(text: &str, slot: &Slot, code: &str) -> String {
@@ -1838,14 +1840,8 @@ pub(super) fn add_to_own_handlers(
     }
     let mut out = text.to_string();
     for &(component, handler, code) in calls {
-        let mut slots = client_handler_slots(&out, component, handler)?;
-        slots.sort_by_key(|slot| match slot {
-            Slot::Block(block) => block.open,
-            Slot::Quoted(range) => range.start,
-        });
-        for slot in slots.iter().rev() {
-            out = insert_into_slot(&out, slot, code);
-        }
+        let slots = client_handler_slots(&out, component, handler)?;
+        out = insert_into_slots(&out, slots, code);
     }
     balanced(&out).then_some(out)
 }
@@ -2404,9 +2400,14 @@ mod tests {
         };
         let text = "client\r\n{\r\n\tStateMachine\r\n\t{\r\n\t\ton_state_open_1 = \"Bar( 'x' );\"\r\n\t}\r\n}\r\n";
         let mask = code_mask(text);
-        let component = find_block(text, &mask, 0..text.len(), "client")
-            .and_then(|client| find_block(text, &mask, client.inner(), "StateMachine"))
-            .unwrap();
+        let named = |range: Range<usize>, name: &str| {
+            blocks(text, &mask, range)
+                .unwrap()
+                .into_iter()
+                .find(|block| &text[block.name.clone()] == name)
+                .unwrap()
+        };
+        let component = named(named(0..text.len(), "client").inner(), "StateMachine");
         let found = handlers(text, &mask, &component).unwrap();
         assert_eq!(found.len(), 1);
         assert_eq!(&text[found[0].1.clone()], "Bar( 'x' );");
@@ -2550,6 +2551,41 @@ mod tests {
             "{out}"
         );
         assert!(balanced(&out));
+    }
+
+    #[test]
+    fn every_copy_of_a_handler_is_edited_and_copied() {
+        let input = WAYPOINT_TEXT.replace(
+            "\tRender\n\t{\n\t}\n}\n",
+            "\tRender\n\t{\n\t}\n\tBaseEvents\n\t{\n\t\ton_delete = { One(); }\n\t\ton_delete = \"Two();\"\n\t}\n}\n\nclient\n{\n\tBaseEvents\n\t{\n\t\ton_delete = { Three(); }\n\t}\n}\n",
+        );
+        let mixin_path = "metadata/misc/mixin.ot";
+        let mixin = "version 3\nextends \"nothing\"\n\nclient\n{\n\tBaseEvents\n\t{\n\t\ton_construction_complete = { Bar(); }\n\t}\n}\n\nclient\n{\n\tBaseEvents\n\t{\n\t\ton_construction_complete = { Qux(); }\n\t}\n}\n";
+        let mixed_path = "metadata/misc/mixed.ot";
+        let mixed = "version 3\nextends \"Metadata/Misc/Mixin\"\nextends \"Metadata/MiscellaneousObjects/Monolith\"\n";
+        let plan = plan_for(
+            &[(WAYPOINT, &input), (mixin_path, mixin), (mixed_path, mixed)],
+            &[ObjectKind::Essences],
+            &ObjectIconStyle::DEFAULT,
+        );
+        let out = patched(&plan, WAYPOINT, &input);
+        assert_eq!(out.matches("on_delete =").count(), 3, "{out}");
+        for code in ["One();", "Two();", "Three();"] {
+            let delete = &out[..out.find(code).unwrap()];
+            let delete = &delete[delete.rfind("on_delete =").unwrap()..];
+            assert!(delete.contains("this.tps_obj_poll_on = 0;"), "{delete}");
+            assert_eq!(delete.matches("tps_obj_poll_on").count(), 1, "{delete}");
+        }
+        assert!(balanced(&out));
+
+        let text = patched(&plan, mixed_path, mixed);
+        let construction = handler(&text, "on_construction_complete");
+        assert!(
+            construction.contains("this.tps_obj_ready = 1;"),
+            "{construction}"
+        );
+        assert_eq!(construction.matches("Bar();").count(), 1, "{construction}");
+        assert_eq!(construction.matches("Qux();").count(), 1, "{construction}");
     }
 
     #[test]
