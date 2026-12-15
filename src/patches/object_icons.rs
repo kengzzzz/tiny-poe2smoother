@@ -1785,6 +1785,25 @@ mod tests {
         }
     }
 
+    /// The sync handler applies the visibility and flag settings to the marker.
+    fn assert_syncs(text: &str) {
+        let sync = handler(text, "tps_obj_sync");
+        let steps = [
+            "this.tps_obj_show = 1;",
+            "If( this.tps_obj_vis == 0, () { this.tps_obj_show = 0; } );",
+            "If( this.tps_obj_flag == 1, () { this.tps_obj_show = 0; } );",
+            "this.tps_obj.ShowMinimapIcon();",
+            "IfExists( this.tps_obj, () { this.tps_obj.HideMinimapIcon(); } );",
+        ];
+        let mut from = 0;
+        for step in steps {
+            let at = sync[from..]
+                .find(step)
+                .unwrap_or_else(|| panic!("{step} missing or out of order in {sync}"));
+            from += at + step.len();
+        }
+    }
+
     /// A `MinimapIcons` table with these row ids, as the game stores it.
     fn icon_table(names: &[&str]) -> Vec<u8> {
         let mut rows = Vec::new();
@@ -2092,17 +2111,21 @@ mod tests {
         );
         let out = patched(&plan, quest, text);
         assert!(out.contains("this.tps_obj_poll_on = 1;\r\n\t\t\tCall( tps_obj_poll );"));
-        let start = out.find("tps_obj_poll =").unwrap();
-        let poll = &out[start..];
-        assert!(
-            poll.contains("IfQuestFlagSet( player, Used, () { this.tps_obj_flag = 1; }, () {} );")
-        );
-        assert!(poll.contains(
-            "Delay( 2.0, { If( this.tps_obj_poll_on == 1, () { Call( tps_obj_poll ); } ); } );"
-        ));
+        let poll = handler(&out, "tps_obj_poll");
+        let check = poll
+            .find("IfQuestFlagSet( player, Used, () { this.tps_obj_flag = 1; }, () {} );")
+            .expect("flag check");
+        let sync = poll
+            .find("Call( tps_obj_sync );")
+            .expect("sync after the checks");
+        let again = poll
+            .find(
+                "Delay( 2.0, { If( this.tps_obj_poll_on == 1, () { Call( tps_obj_poll ); } ); } );",
+            )
+            .expect("next poll");
+        assert!(check < sync && sync < again, "{poll}");
         assert_cleans_up(&out);
-        let sync = handler(&out, "tps_obj_sync");
-        assert!(sync.contains("If( this.tps_obj_flag == 1, () { this.tps_obj_show = 0; } );"));
+        assert_syncs(&out);
 
         let plain = plan_for(
             &[(WAYPOINT, WAYPOINT_TEXT)],
@@ -2119,7 +2142,7 @@ mod tests {
         let quest_path = "metadata/chests/questchest.ot";
         let quest = "version 3\nextends \"Metadata/Chests/Chest\"\n\nMinimapIcon\n{\n\ticon = QuestObject\n}\n";
         let box_path = "metadata/chests/lutebox.ot";
-        let lute = "version 3\nextends \"Metadata/Chests/QuestChest\"\n\nMinimapIcon\n{\n\thide_flag = Held\n}\n\nStateMachine\n{\n\tper_player_quest_flag_state_open_1 = \"Delivered\"\n\tper_player_quest_flag_state_openused_1 = \"Used\"\n\tper_player_quest_flag_state_opened_1 = \"Used\"\n\tper_player_quest_flag_state_questitemheldhide_1 = \"Held\"\n\tper_player_quest_flag_state_questdonehide_1 = \"Done\"\n}\n";
+        let lute = "version 3\nextends \"Metadata/Chests/QuestChest\"\n\nStateMachine\n{\n\tper_player_quest_flag_state_open_1 = \"Delivered\"\n\tper_player_quest_flag_state_openused_1 = \"Used\"\n\tper_player_quest_flag_state_opened_1 = \"Used\"\n\tper_player_quest_flag_state_questitemheldhide_1 = \"Held\"\n\tper_player_quest_flag_state_questdonehide_1 = \"Done\"\n}\n";
         let plan = plan_for(
             &[(chest_path, chest), (quest_path, quest), (box_path, lute)],
             &[ObjectKind::Quest],
@@ -2131,13 +2154,29 @@ mod tests {
                 "on_open =\r\n\t\t{\r\n\t\t\tthis.tps_obj_seen = 1; this.tps_obj_vis = 0;"
             )
         );
+        let check = |flag: &str| {
+            format!("IfQuestFlagSet( player, {flag}, () {{ this.tps_obj_flag = 1; }}, () {{}} );")
+        };
         let out = patched(&plan, box_path, lute);
         for flag in ["Delivered", "Used", "Held", "Done"] {
-            let check = format!(
-                "IfQuestFlagSet( player, {flag}, () {{ this.tps_obj_flag = 1; }}, () {{}} );"
-            );
-            assert_eq!(out.matches(&check).count(), 1, "{flag}");
+            assert_eq!(out.matches(&check(flag)).count(), 1, "{flag}");
         }
+
+        let hide_used = lute.replace(
+            "\n\nStateMachine",
+            "\n\nMinimapIcon\n{\n\thide_flag = Used\n}\n\nStateMachine",
+        );
+        let plan = plan_for(
+            &[
+                (chest_path, chest),
+                (quest_path, quest),
+                (box_path, &hide_used),
+            ],
+            &[ObjectKind::Quest],
+            &ObjectIconStyle::DEFAULT,
+        );
+        let out = patched(&plan, box_path, &hide_used);
+        assert_eq!(out.matches(&check("Used")).count(), 1);
     }
 
     #[test]
@@ -2228,8 +2267,8 @@ mod tests {
         assert!(
             config.contains("IfExists( this.tps_obj_seen, {}, () { this.tps_obj_vis = 0; } );")
         );
-        let show = "this.tps_obj_seen = 1; this.tps_obj_vis = 1;";
-        let hide = "this.tps_obj_seen = 1; this.tps_obj_vis = 0;";
+        let show = "this.tps_obj_seen = 1; this.tps_obj_vis = 1; Call( tps_obj_sync );";
+        let hide = "this.tps_obj_seen = 1; this.tps_obj_vis = 0; Call( tps_obj_sync );";
         for state in ["on_state_visible_1", "create_state_visible_1"] {
             let body = handler(&out, state);
             assert!(body.contains("IfState( detonate, 0, () {"), "{body}");
@@ -2241,6 +2280,7 @@ mod tests {
         for state in ["on_state_detonate_1", "create_state_detonate_1"] {
             assert!(handler(&out, state).contains(hide), "{state}");
         }
+        assert_syncs(&out);
     }
 
     #[test]
@@ -2253,8 +2293,8 @@ mod tests {
             &ObjectIconStyle::DEFAULT,
         );
         let out = patched(&plan, quest, shown);
-        let show = "this.tps_obj_seen = 1; this.tps_obj_vis = 1;";
-        let hide = "this.tps_obj_seen = 1; this.tps_obj_vis = 0;";
+        let show = "this.tps_obj_seen = 1; this.tps_obj_vis = 1; Call( tps_obj_sync );";
+        let hide = "this.tps_obj_seen = 1; this.tps_obj_vis = 0; Call( tps_obj_sync );";
         assert!(
             handler(&out, "on_construction_complete")
                 .contains("IfExists( this.tps_obj_seen, {}, () { this.tps_obj_vis = 0; } );")
@@ -2262,6 +2302,7 @@ mod tests {
         assert!(handler(&out, "on_transition").contains(show));
         assert!(handler(&out, "create_transitioned").contains(show));
         assert!(handler(&out, "on_untransition").contains(hide));
+        assert_syncs(&out);
         let poll = handler(&out, "tps_obj_poll");
         assert!(poll.contains(
             "IfLeagueQuestFlagSet( player, Open, () {}, () { this.tps_obj_flag = 1; } );"
