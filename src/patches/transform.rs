@@ -849,12 +849,10 @@ SoundEvents {}\r\n}";
         .unwrap();
         let text = decode_utf16(&out).unwrap();
 
-        // Sound blocks emptied in place (name kept, body gone).
         assert!(text.contains("SoundEvents {}"));
         assert!(text.contains("SoundParams {}"));
         assert!(!text.contains("aaa"));
         assert!(!text.contains("bbb"));
-        // Non-sound structure preserved verbatim, braces balanced.
         assert!(text.contains("keep = true"));
         assert_eq!(text.matches('{').count(), text.matches('}').count());
     }
@@ -862,7 +860,6 @@ SoundEvents {}\r\n}";
     #[test]
     fn mtx_soft_empties_effect_data_files_and_leaves_anim_files_alone() {
         let stuff = encode_utf16_bom("stuff");
-        // .epk must become empty (a bare "0" would crash the parser).
         let epk = transform(
             PatchId::MtxSoft,
             "metadata/effects/microtransactions/wings/angel/angel.epk",
@@ -871,7 +868,6 @@ SoundEvents {}\r\n}";
         )
         .unwrap();
         assert_eq!(epk, vec![0xff, 0xfe]);
-        // .pet/.trl become BOM+"0" (tolerated by the engine).
         for ext in ["pet", "trl"] {
             let out = transform(
                 PatchId::MtxSoft,
@@ -882,7 +878,6 @@ SoundEvents {}\r\n}";
             .unwrap();
             assert_eq!(out, encode_utf16_bom("0"));
         }
-        // Animation files are left untouched.
         let ao_in = encode_utf16_bom("version 3\nclient\n{\n}");
         let ao = transform(
             PatchId::MtxSoft,
@@ -950,7 +945,6 @@ SoundEvents {}\r\n}";
         );
         assert_eq!(out, expected);
 
-        // Re-applying to already-patched bytes changes nothing.
         let again = transform(
             PatchId::MonsterHpBar,
             "metadata/monsters/monster.ot",
@@ -1005,7 +999,6 @@ SoundEvents {}\r\n}";
         let expected = "#include \"include/common.hlsl\"\n\nfloat3 ComputeLight(float3 normal, float3 dir)\n{\n\treturn (float3)0;\n}\n\nfloat4 SampleEnv(uniform TEXTURECUBE_DECL(spec_tex), float3 dir)\n{\n\treturn (float4)0;\n}\n\nfloat SmithTerm(float alpha, float VdotN) // * VdotN * LdotN\n{\n\treturn (float)0;\n}\n\nvoid Accumulate(inout float4 total)\n{ }\n";
         assert_eq!(String::from_utf8(out.clone()).unwrap(), expected);
 
-        // Re-applying to already-stubbed bytes changes nothing.
         let again = transform(
             PatchId::BlackScreen,
             "shaders/include/lighting.hlsl",

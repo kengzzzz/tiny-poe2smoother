@@ -367,7 +367,6 @@ mod tests {
         .unwrap();
         let filter = Some(&filter);
 
-        // Full folders drop out entirely.
         assert!(!effects_targets_path(
             "metadata/effects/spells/cold_herald_of_ice/ao/ice_explosion.ao",
             filter
@@ -380,7 +379,6 @@ mod tests {
             "metadata/effects/spells/arc_02/fx/beam.trl",
             filter
         ));
-        // Unlisted folders keep the .ao/.aoc-only rule.
         assert!(effects_targets_path(
             "metadata/effects/spells/fireball/fireball.ao",
             filter

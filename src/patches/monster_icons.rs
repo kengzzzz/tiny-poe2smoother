@@ -33,9 +33,9 @@ const HOOKS: [(&str, &str, &str); 8] = [
     ),
 ];
 
-/// The bit of `HOOKS` this client handler is, or 0.
 const _: () = assert!(HOOKS.len() <= u8::BITS as usize);
 
+/// The bit of `HOOKS` this client handler is, or 0.
 pub(super) fn monster_hook_bit(component: &str, handler: &str) -> u8 {
     HOOKS
         .iter()
@@ -310,10 +310,7 @@ impl Default for MonsterIconStyle {
     }
 }
 
-/// Adds a client script to the shared monster template. Each monster the client loads checks
-/// its rarity and spawns a marker that carries the chosen icon, follows the monster, and is
-/// deleted when the monster dies or unloads. Monster components stay untouched, because the
-/// server streams them in a fixed layout.
+/// Monster components stay untouched, because the server streams them in a fixed layout.
 pub(super) fn monster_icons(
     path: &str,
     bytes: &[u8],

@@ -1096,7 +1096,6 @@ fn draw_modals(app: &mut GuiApp, ctx: &egui::Context) {
     }
 }
 
-/// The settings Apply writes, counted per sidebar group, with the names in each row's hover text.
 fn draw_apply_summary(app: &GuiApp, ui: &mut egui::Ui) {
     let (selected, options) = (&app.selected_patches, &app.options);
     let counts: [usize; GROUPS.len()] =

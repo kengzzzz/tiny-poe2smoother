@@ -280,7 +280,6 @@ pub(super) fn empty_named_blocks(data: &str, names: &HashSet<&str>) -> String {
             let replacement = format!("{name} {{}}");
             let advance = name_start + replacement.len();
             out.replace_range(name_start..=close, &replacement);
-            // Skip past the emptied block so it never matches again.
             pos = advance;
         } else {
             pos = open + 1;

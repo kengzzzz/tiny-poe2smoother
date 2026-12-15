@@ -381,7 +381,6 @@ const ROOTS: &[(ObjectKind, &str, &[Hook])] = &[
     ),
 ];
 
-/// Which templates change and what each one gets.
 #[derive(Debug, Default)]
 pub(super) struct ObjectPlan {
     files: HashMap<String, FilePlan>,
@@ -409,7 +408,6 @@ struct Insert {
     code: String,
 }
 
-/// What one `.ot` declares, for planning.
 #[derive(Debug, Default)]
 struct Template {
     /// The path in the index, which plan keys use.
@@ -454,7 +452,6 @@ impl Template {
     }
 }
 
-/// Reads every template once to find the marked objects and their subtypes.
 pub(super) fn wants_object_icons(options: &PatchOptions) -> bool {
     ObjectKind::ALL
         .into_iter()
@@ -1081,7 +1078,6 @@ fn is_inactive(name: &str) -> bool {
 }
 
 const CLEAR: &str = "this.tps_obj_poll_on = 0; IfExists( this.tps_obj, () { this.tps_obj.HideMinimapIcon(); this.tps_obj.Delete(); this.tps_obj = null; } );";
-/// Seconds between quest flag checks.
 const POLL_SECONDS: &str = "2.0";
 const SYNC: &str = "Call( tps_obj_sync );";
 
@@ -1131,9 +1127,8 @@ fn sync_code(icons: &[String]) -> String {
     )
 }
 
-/// Whether handlers of a parent and child both run, and in which order, is unknown. So each
-/// owner writes its settings only when no deeper owner has, and a hide that already ran
-/// keeps its result.
+/// Which owners' handlers run, and in which order, is only known from watching the game. So an
+/// owner writes only when no deeper owner has, and a hide that already ran stays.
 fn config_code(
     node: &Node<'_>,
     max_level: usize,
@@ -1968,7 +1963,6 @@ mod tests {
         );
     }
 
-    /// The sync handler applies the visibility and flag settings to the marker.
     fn assert_syncs(text: &str) {
         let sync = handler(text, "tps_obj_sync");
         let steps = [
@@ -2004,7 +1998,6 @@ mod tests {
         assert!(reset < check, "{poll}");
     }
 
-    /// A `MinimapIcons` table with these row ids, as the game stores it.
     fn icon_table(names: &[&str]) -> Vec<u8> {
         let mut rows = Vec::new();
         let mut heap = vec![0xBB; 8];

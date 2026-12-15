@@ -364,7 +364,6 @@ pub fn display_stat_text(raw: &str) -> String {
             out.push(' ');
             rest = after;
         } else {
-            // Unmatched opener, emit it verbatim.
             out.push_str(&tail[..1]);
             rest = &tail[1..];
         }
@@ -418,9 +417,7 @@ description\r\n\
             text.contains("\t\t100|# \"<rgb(209,46,46)>{{Monsters deal extreme Damage}}\" flag1")
         );
         assert!(text.contains("\t\t# \"<rgb(209,46,46)>{{Dano de monstro aumentado em {0}%}}\""));
-        // Non-matching block untouched.
         assert!(text.contains("\t\t# \"Nothing to see\""));
-        // Output round-trips as BOM + UTF-16LE.
         assert_eq!(&out[..2], &[0xff, 0xfe]);
     }
 
@@ -523,7 +520,6 @@ description\r\n\
         assert_eq!(damage.color, COLOR_PINK);
         assert!(!damage.enabled);
         assert!(merged.iter().any(|e| e.stat_id == "my_custom_stat"));
-        // Every default id is present exactly once.
         for entry in default_color_mods() {
             assert_eq!(
                 merged.iter().filter(|e| e.stat_id == entry.stat_id).count(),
@@ -550,7 +546,6 @@ description\r\n\
             display_stat_text("Shrouded in Darkness \\nContains Omen Altars"),
             "Shrouded in Darkness Contains Omen Altars"
         );
-        // Unmatched openers pass through verbatim.
         assert_eq!(
             display_stat_text("broken [markup and {value"),
             "broken [markup and {value"

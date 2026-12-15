@@ -167,7 +167,6 @@ fn picker(ui: &mut egui::Ui, icon: &mut MarkerIcon) -> bool {
     changed
 }
 
-/// One box split into equal parts, with the picked size filled.
 fn size_control(ui: &mut egui::Ui, icon: &mut MarkerIcon) -> bool {
     const HEIGHT: f32 = 28.0;
     const RADIUS: u8 = 7;

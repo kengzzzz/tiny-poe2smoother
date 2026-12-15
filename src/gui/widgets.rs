@@ -199,7 +199,6 @@ fn count_badge(painter: &egui::Painter, center: egui::Pos2, count: usize) {
     );
 }
 
-/// A sidebar entry that opens a list, with a plain count instead of a badge.
 pub fn list_nav_item(
     ui: &mut egui::Ui,
     title: &str,
