@@ -127,6 +127,7 @@ pub(super) fn patch_targets_path(patch: PatchId, path: &str) -> bool {
             starts_with_path_ci(path, "metadata/effects/microtransactions")
                 && is_metadata_effect_ext(path)
         }
+        PatchId::ObjectIcons => is_template(path),
     }
 }
 
@@ -187,12 +188,18 @@ pub(super) fn patch_applies_path(patch: PatchId, path: &str) -> bool {
         PatchId::MonsterHpBar | PatchId::MonsterIcons => {
             eq_path_ci(path, "metadata/monsters/monster.ot")
         }
+        PatchId::ObjectIcons => is_template(path),
         PatchId::PostProcess | PatchId::CompactModLines | PatchId::BlackScreen => {
             exact_patch_targets(patch)
                 .iter()
                 .any(|target| eq_path_ci(path, target))
         }
     }
+}
+
+/// Object icons pick their templates when planning, so this only bounds them.
+pub(super) fn is_template(path: &str) -> bool {
+    starts_with_path_ci(path, "metadata/") && ends_with_path_ci(path, ".ot")
 }
 
 fn is_stat_description_target(path: &str) -> bool {

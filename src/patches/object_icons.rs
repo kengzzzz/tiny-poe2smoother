@@ -1,0 +1,2149 @@
+use super::catalog::{PatchId, PatchOptions};
+use super::datc64::{parse_table, utf16le_string_at};
+use super::monster_icons::{IconColor, IconShape, IconSize, MARKER, MarkerIcon};
+use super::targeting::is_template;
+use super::text::{decode_utf16, encode_utf16_bom};
+use crate::bundle::{BundleFile, BundleIndex, BundleStore};
+use anyhow::Result;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fmt::Write as _;
+use std::ops::Range;
+
+const GUARD: &str = "tps_obj";
+const ICON_TABLE_PATH: &str = "data/balance/minimapicons.datc64";
+/// Kinds found by the icon a template declares rather than by a fixed path.
+const ICON_KINDS: &[(&str, ObjectKind)] = &[
+    ("QuestObject", ObjectKind::Quest),
+    ("RitualRune", ObjectKind::Ritual),
+];
+/// Longer than any real template chain, so a broken `extends` loop still ends.
+const MAX_CHAIN: usize = 32;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ObjectKind {
+    Checkpoints,
+    Waypoints,
+    Exits,
+    Essences,
+    Strongboxes,
+    Shrines,
+    Breaches,
+    Abyss,
+    Expedition,
+    Delirium,
+    Ritual,
+    Quest,
+}
+
+impl ObjectKind {
+    pub const ALL: [Self; 12] = [
+        Self::Checkpoints,
+        Self::Waypoints,
+        Self::Exits,
+        Self::Essences,
+        Self::Strongboxes,
+        Self::Shrines,
+        Self::Breaches,
+        Self::Abyss,
+        Self::Expedition,
+        Self::Delirium,
+        Self::Ritual,
+        Self::Quest,
+    ];
+
+    /// The patch option that turns this kind on.
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::Checkpoints => "checkpoints",
+            Self::Waypoints => "waypoints",
+            Self::Exits => "exits",
+            Self::Essences => "essences",
+            Self::Strongboxes => "strongboxes",
+            Self::Shrines => "shrines",
+            Self::Breaches => "breaches",
+            Self::Abyss => "abyss",
+            Self::Expedition => "expedition",
+            Self::Delirium => "delirium",
+            Self::Ritual => "ritual",
+            Self::Quest => "quest",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|kind| kind.key() == key)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ObjectIconStyle {
+    pub checkpoints: MarkerIcon,
+    pub waypoints: MarkerIcon,
+    pub exits: MarkerIcon,
+    pub essences: MarkerIcon,
+    pub strongboxes: MarkerIcon,
+    pub shrines: MarkerIcon,
+    pub breaches: MarkerIcon,
+    pub abyss: MarkerIcon,
+    pub expedition: MarkerIcon,
+    pub delirium: MarkerIcon,
+    pub ritual: MarkerIcon,
+    pub quest: MarkerIcon,
+}
+
+const fn small(color: IconColor, shape: IconShape) -> MarkerIcon {
+    MarkerIcon::new(IconSize::Small, color, shape)
+}
+
+impl ObjectIconStyle {
+    pub const DEFAULT: Self = Self {
+        checkpoints: small(IconColor::Pink, IconShape::Star),
+        waypoints: small(IconColor::Cyan, IconShape::Diamond),
+        exits: small(IconColor::Orange, IconShape::Triangle),
+        essences: small(IconColor::Purple, IconShape::Hexagon),
+        strongboxes: small(IconColor::Yellow, IconShape::Square),
+        shrines: small(IconColor::Blue, IconShape::Cross),
+        breaches: small(IconColor::Red, IconShape::Moon),
+        abyss: small(IconColor::Green, IconShape::Raindrop),
+        expedition: small(IconColor::Brown, IconShape::Kite),
+        delirium: small(IconColor::White, IconShape::Pentagon),
+        ritual: small(IconColor::Red, IconShape::Circle),
+        quest: small(IconColor::Yellow, IconShape::UpsideDownHouse),
+    };
+
+    pub const fn get(&self, kind: ObjectKind) -> &MarkerIcon {
+        match kind {
+            ObjectKind::Checkpoints => &self.checkpoints,
+            ObjectKind::Waypoints => &self.waypoints,
+            ObjectKind::Exits => &self.exits,
+            ObjectKind::Essences => &self.essences,
+            ObjectKind::Strongboxes => &self.strongboxes,
+            ObjectKind::Shrines => &self.shrines,
+            ObjectKind::Breaches => &self.breaches,
+            ObjectKind::Abyss => &self.abyss,
+            ObjectKind::Expedition => &self.expedition,
+            ObjectKind::Delirium => &self.delirium,
+            ObjectKind::Ritual => &self.ritual,
+            ObjectKind::Quest => &self.quest,
+        }
+    }
+
+    pub const fn get_mut(&mut self, kind: ObjectKind) -> &mut MarkerIcon {
+        match kind {
+            ObjectKind::Checkpoints => &mut self.checkpoints,
+            ObjectKind::Waypoints => &mut self.waypoints,
+            ObjectKind::Exits => &mut self.exits,
+            ObjectKind::Essences => &mut self.essences,
+            ObjectKind::Strongboxes => &mut self.strongboxes,
+            ObjectKind::Shrines => &mut self.shrines,
+            ObjectKind::Breaches => &mut self.breaches,
+            ObjectKind::Abyss => &mut self.abyss,
+            ObjectKind::Expedition => &mut self.expedition,
+            ObjectKind::Delirium => &mut self.delirium,
+            ObjectKind::Ritual => &mut self.ritual,
+            ObjectKind::Quest => &mut self.quest,
+        }
+    }
+}
+
+impl Default for ObjectIconStyle {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Action {
+    Hide,
+    Show,
+    /// A delirium shard shows once the fog reaches it, unless it already burst.
+    ShowUnlessDetonated,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Hook {
+    component: &'static str,
+    handler: &'static str,
+    action: Action,
+}
+
+const fn hook(component: &'static str, handler: &'static str, action: Action) -> Hook {
+    Hook {
+        component,
+        handler,
+        action,
+    }
+}
+
+/// The game swaps a used shrine's icon outside any script. A used shrine is dead, also when
+/// the area loads again.
+const SHRINE_HOOKS: &[Hook] = &[
+    hook("InteractionAction", "on_interaction_started", Action::Hide),
+    hook("Life", "on_death", Action::Hide),
+    hook("Life", "on_spawned_dead", Action::Hide),
+];
+const BREACH_HOOKS: &[Hook] = &[
+    hook("Transitionable", "on_transition", Action::Hide),
+    hook("Transitionable", "create_transitioned", Action::Hide),
+];
+/// A failed pit greys its icon from the shared part, where no marker code goes.
+const ABYSS_PIT_HOOKS: &[Hook] = &[hook("Transitionable", "on_transition_to_3", Action::Hide)];
+const QUEST_CHEST_HOOKS: &[Hook] = &[hook("Chest", "on_open", Action::Hide)];
+/// What the `hide_on_transition` and `show_on_transition` icon keys do.
+const HIDE_ON_TRANSITION: &[Hook] = &[
+    hook("Transitionable", "on_transition", Action::Hide),
+    hook("Transitionable", "create_transitioned", Action::Hide),
+    hook("Transitionable", "on_untransition", Action::Show),
+];
+const SHOW_ON_TRANSITION: &[Hook] = &[
+    hook("Transitionable", "on_transition", Action::Show),
+    hook("Transitionable", "create_transitioned", Action::Show),
+    hook("Transitionable", "on_untransition", Action::Hide),
+];
+const HOOK_SETS: [&[Hook]; 7] = [
+    SHRINE_HOOKS,
+    BREACH_HOOKS,
+    ABYSS_PIT_HOOKS,
+    QUEST_CHEST_HOOKS,
+    HIDE_ON_TRANSITION,
+    SHOW_ON_TRANSITION,
+    DELIRIUM_HOOKS,
+];
+const CONSTRUCTION: &str = "on_construction_complete";
+const DELETE: &str = "on_delete";
+
+/// Client handlers the patch may add code to.
+fn is_hook_key(component: &str, handler: &str) -> bool {
+    (component == "BaseEvents" && (handler == CONSTRUCTION || handler == DELETE))
+        || HOOK_SETS
+            .iter()
+            .flat_map(|hooks| hooks.iter())
+            .any(|hook| hook.component == component && hook.handler == handler)
+}
+
+const DELIRIUM_HOOKS: &[Hook] = &[
+    hook(
+        "StateMachine",
+        "on_state_visible_1",
+        Action::ShowUnlessDetonated,
+    ),
+    hook(
+        "StateMachine",
+        "create_state_visible_1",
+        Action::ShowUnlessDetonated,
+    ),
+    hook("StateMachine", "on_state_detonate_1", Action::Hide),
+    hook("StateMachine", "create_state_detonate_1", Action::Hide),
+];
+
+/// Templates each kind starts from. Quest objects are found by their icon instead.
+const ROOTS: &[(ObjectKind, &str, &[Hook])] = &[
+    (
+        ObjectKind::Checkpoints,
+        "metadata/miscellaneousobjects/checkpointbase.ot",
+        &[],
+    ),
+    (
+        ObjectKind::Checkpoints,
+        "metadata/miscellaneousobjects/checkpoints/checkpoint_endgame.ot",
+        &[],
+    ),
+    (
+        ObjectKind::Checkpoints,
+        "metadata/miscellaneousobjects/checkpoints/checkpoint_endgame_boss.ot",
+        &[],
+    ),
+    (
+        ObjectKind::Checkpoints,
+        "metadata/miscellaneousobjects/checkpoints/checkpoint_incursion.ot",
+        &[],
+    ),
+    (
+        ObjectKind::Waypoints,
+        "metadata/miscellaneousobjects/waypoint.ot",
+        &[],
+    ),
+    (
+        ObjectKind::Exits,
+        "metadata/miscellaneousobjects/areatransition.ot",
+        &[],
+    ),
+    (
+        ObjectKind::Essences,
+        "metadata/miscellaneousobjects/monolith.ot",
+        &[],
+    ),
+    (
+        ObjectKind::Essences,
+        "metadata/miscellaneousobjects/monolith_landmark.ot",
+        &[],
+    ),
+    (
+        ObjectKind::Essences,
+        "metadata/miscellaneousobjects/supermonolith.ot",
+        &[],
+    ),
+    (
+        ObjectKind::Strongboxes,
+        "metadata/chests/strongboxes/strongbox.ot",
+        &[],
+    ),
+    (
+        ObjectKind::Strongboxes,
+        "metadata/chests/strongboxes/gemstrongbox.ot",
+        &[],
+    ),
+    (
+        ObjectKind::Shrines,
+        "metadata/shrines/shrine.ot",
+        SHRINE_HOOKS,
+    ),
+    (
+        ObjectKind::Shrines,
+        "metadata/shrines/darkshrine.ot",
+        SHRINE_HOOKS,
+    ),
+    (
+        ObjectKind::Breaches,
+        "metadata/miscellaneousobjects/breach/breachobject.ot",
+        BREACH_HOOKS,
+    ),
+    (
+        ObjectKind::Breaches,
+        "metadata/miscellaneousobjects/breach/endgamebreach.ot",
+        BREACH_HOOKS,
+    ),
+    (
+        ObjectKind::Breaches,
+        "metadata/miscellaneousobjects/brequel/brequelinitiator.ot",
+        &[],
+    ),
+    (
+        ObjectKind::Breaches,
+        "metadata/miscellaneousobjects/brequel/brequelstabiliser.ot",
+        &[],
+    ),
+    (
+        ObjectKind::Abyss,
+        "metadata/miscellaneousobjects/abyss/abysscrack.ot",
+        &[],
+    ),
+    (
+        ObjectKind::Abyss,
+        "metadata/miscellaneousobjects/abyss/abyssnodebase.ot",
+        ABYSS_PIT_HOOKS,
+    ),
+    (
+        ObjectKind::Expedition,
+        "metadata/miscellaneousobjects/expedition2/expedition2encounter.ot",
+        &[],
+    ),
+    (
+        ObjectKind::Delirium,
+        "metadata/miscellaneousobjects/delirium/deliriumshardboss.ot",
+        DELIRIUM_HOOKS,
+    ),
+    (
+        ObjectKind::Delirium,
+        "metadata/miscellaneousobjects/delirium/deliriumshardboss2.ot",
+        DELIRIUM_HOOKS,
+    ),
+    (
+        ObjectKind::Delirium,
+        "metadata/miscellaneousobjects/delirium/deliriumshardpausefog.ot",
+        DELIRIUM_HOOKS,
+    ),
+    (
+        ObjectKind::Delirium,
+        "metadata/miscellaneousobjects/delirium/deliriumshardseethingchyme.ot",
+        DELIRIUM_HOOKS,
+    ),
+    (
+        ObjectKind::Delirium,
+        "metadata/miscellaneousobjects/delirium/deliriumshardeliteupgrade.ot",
+        DELIRIUM_HOOKS,
+    ),
+    (
+        ObjectKind::Delirium,
+        "metadata/miscellaneousobjects/delirium/deliriummirroredboss.ot",
+        DELIRIUM_HOOKS,
+    ),
+    (
+        ObjectKind::Delirium,
+        "metadata/miscellaneousobjects/delirium/deliriumbossspawnsgrandmirror.ot",
+        DELIRIUM_HOOKS,
+    ),
+    (
+        ObjectKind::Delirium,
+        "metadata/miscellaneousobjects/delirium/deliriumadddelimodstorares.ot",
+        DELIRIUM_HOOKS,
+    ),
+];
+
+/// Which templates change and what each one gets.
+#[derive(Debug, Default)]
+pub(super) struct ObjectPlan {
+    files: HashMap<String, FilePlan>,
+}
+
+impl ObjectPlan {
+    pub(super) fn targets(&self, path: &str) -> bool {
+        self.files.contains_key(path)
+    }
+}
+
+#[derive(Debug)]
+struct FilePlan {
+    inserts: Vec<Insert>,
+    /// Copy the template's own icon calls onto the marker.
+    mirror: bool,
+    /// `SetMinimapIcon( arg )` arguments that grey out or finish the icon, which hide the marker.
+    hide_on_set: Vec<String>,
+}
+
+#[derive(Debug)]
+struct Insert {
+    component: &'static str,
+    handler: &'static str,
+    code: String,
+}
+
+/// What one `.ot` declares, for planning.
+#[derive(Debug, Default)]
+struct Template {
+    /// The path in the index, which plan keys use.
+    path: String,
+    /// Every `extends`, in order.
+    parents: Vec<String>,
+    components: Vec<String>,
+    /// Keys of the template's own `MinimapIcon` blocks, the client one last.
+    minimap: Option<Vec<(String, String)>>,
+    /// Quest flags that put a quest chest in its open state.
+    open_flags: Vec<String>,
+    /// Arguments of the client part's `SetMinimapIcon` calls.
+    set_icons: Vec<String>,
+    has_calls: bool,
+    /// Its own client handlers the patch may add to. A child's handler replaces the one it
+    /// inherits, so adding one means copying what it replaces.
+    handlers: Vec<OwnHandler>,
+}
+
+#[derive(Debug)]
+struct OwnHandler {
+    component: String,
+    name: String,
+    body: String,
+}
+
+impl Template {
+    fn defines(&self, component: &str, handler: &str) -> bool {
+        self.handler(component, handler).is_some()
+    }
+
+    fn handler(&self, component: &str, handler: &str) -> Option<&OwnHandler> {
+        self.handlers
+            .iter()
+            .find(|own| own.component == component && own.name == handler)
+    }
+
+    fn own_lifecycle(&self) -> bool {
+        self.defines("BaseEvents", CONSTRUCTION) || self.defines("BaseEvents", DELETE)
+    }
+}
+
+/// Reads every template once to find the marked objects and their subtypes.
+pub(super) fn plan_object_icons(
+    store: &BundleStore,
+    index: &BundleIndex,
+    options: &PatchOptions,
+    style: &ObjectIconStyle,
+) -> Result<ObjectPlan> {
+    crate::timing!("plan_object_icons");
+    if !ObjectKind::ALL
+        .into_iter()
+        .any(|kind| options.enabled(PatchId::ObjectIcons, kind.key()))
+    {
+        return Ok(ObjectPlan::default());
+    }
+    let icons = store
+        .read_file(index, ICON_TABLE_PATH)
+        .map(|bytes| IconTable::parse(&bytes))
+        .unwrap_or_default();
+    let entries = index.matching_paths_by(is_template);
+    let files: Vec<BundleFile> = entries.iter().map(|entry| entry.file).collect();
+    let scanned = store.visit_files_batch(index, &files, |i, bytes| {
+        Ok(decode_utf16(&bytes)
+            .ok()
+            .and_then(|text| scan_template(&entries[i].path, &text)))
+    })?;
+    let templates: HashMap<String, Template> = scanned
+        .into_iter()
+        .flatten()
+        .map(|template| (template.path.to_ascii_lowercase(), template))
+        .collect();
+    Ok(build_plan(&templates, &icons, options, style))
+}
+
+/// The `MinimapIcons` row ids, so numbered icons can be named.
+#[derive(Debug, Default)]
+struct IconTable {
+    names: Vec<String>,
+}
+
+impl IconTable {
+    fn parse(bytes: &[u8]) -> Self {
+        let Some(table) = parse_table(bytes) else {
+            return Self::default();
+        };
+        let heap = table.heap();
+        let mut icons = Self::default();
+        for row in table.rows() {
+            let name = row
+                .get(..8)
+                .and_then(|cell| <[u8; 8]>::try_from(cell).ok())
+                .and_then(|cell| usize::try_from(u64::from_le_bytes(cell)).ok())
+                .and_then(|offset| utf16le_string_at(heap, offset))
+                .unwrap_or_default();
+            icons.names.push(name);
+        }
+        icons
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Node<'a> {
+    key: &'a str,
+    kind: ObjectKind,
+    /// Hooks of the nearest root at or above this template.
+    hooks: &'static [Hook],
+    /// This template is the root those hooks come from.
+    root: bool,
+    owner: bool,
+    /// The nearest owner at or above this template.
+    owner_key: &'a str,
+    /// Owners above this template in its tree.
+    level: usize,
+}
+
+#[derive(Debug, Default)]
+struct IconConfig {
+    start_hidden: bool,
+    show_flags: Vec<String>,
+    hide_flags: Vec<String>,
+    show_league_flags: Vec<String>,
+    hide_league_flags: Vec<String>,
+    hide_on_transition: bool,
+    show_on_transition: bool,
+}
+
+impl IconConfig {
+    const fn has_flags(&self) -> bool {
+        !(self.show_flags.is_empty()
+            && self.hide_flags.is_empty()
+            && self.show_league_flags.is_empty()
+            && self.hide_league_flags.is_empty())
+    }
+
+    const fn transition_hooks(&self) -> &'static [Hook] {
+        match (self.hide_on_transition, self.show_on_transition) {
+            (true, _) => HIDE_ON_TRANSITION,
+            (false, true) => SHOW_ON_TRANSITION,
+            (false, false) => &[],
+        }
+    }
+}
+
+struct Planner<'a> {
+    templates: &'a HashMap<String, Template>,
+    children: HashMap<&'a str, Vec<&'a str>>,
+    icons: &'a IconTable,
+    options: &'a PatchOptions,
+    style: &'a ObjectIconStyle,
+}
+
+fn build_plan(
+    templates: &HashMap<String, Template>,
+    icons: &IconTable,
+    options: &PatchOptions,
+    style: &ObjectIconStyle,
+) -> ObjectPlan {
+    let mut children: HashMap<&str, Vec<&str>> = HashMap::new();
+    for (key, template) in templates {
+        for parent in &template.parents {
+            if let Some((parent, _)) = templates.get_key_value(parent.as_str()) {
+                children
+                    .entry(parent.as_str())
+                    .or_default()
+                    .push(key.as_str());
+            }
+        }
+    }
+    for list in children.values_mut() {
+        list.sort_unstable();
+        list.dedup();
+    }
+    let planner = Planner {
+        templates,
+        children,
+        icons,
+        options,
+        style,
+    };
+
+    let mut roots: HashMap<&str, (ObjectKind, &'static [Hook])> = HashMap::new();
+    for &(kind, path, hooks) in ROOTS {
+        if let Some((key, _)) = templates.get_key_value(path) {
+            roots.insert(key, (kind, hooks));
+        }
+    }
+    for (key, template) in templates {
+        let Some(icon) = own_value(template, "icon") else {
+            continue;
+        };
+        let icon = planner.icon_name(icon);
+        let Some(&(_, kind)) = ICON_KINDS
+            .iter()
+            .find(|(name, _)| icon.eq_ignore_ascii_case(name))
+        else {
+            continue;
+        };
+        let hooks = if kind == ObjectKind::Quest && planner.has_component(key, "Chest") {
+            QUEST_CHEST_HOOKS
+        } else {
+            &[]
+        };
+        roots.entry(key.as_str()).or_insert((kind, hooks));
+    }
+    let mut tops: Vec<&str> = roots
+        .keys()
+        .copied()
+        .filter(|key| {
+            planner
+                .ancestors(key)
+                .iter()
+                .skip(1)
+                .all(|ancestor| !roots.contains_key(ancestor))
+        })
+        .collect();
+    tops.sort_unstable();
+
+    let mut plan = ObjectPlan::default();
+    let mut claimed: HashSet<&str> = HashSet::new();
+    for top in tops {
+        planner.plan_tree(top, &roots, &mut claimed, &mut plan);
+    }
+    plan
+}
+
+impl<'a> Planner<'a> {
+    /// The template and its ancestors through every `extends`, nearest first.
+    fn ancestors(&self, key: &'a str) -> Vec<&'a str> {
+        let mut out: Vec<&'a str> = Vec::new();
+        let mut stack = vec![key];
+        while let Some(next) = stack.pop() {
+            let Some((key, template)) = self.templates.get_key_value(next) else {
+                continue;
+            };
+            if out.len() == MAX_CHAIN || out.contains(&key.as_str()) {
+                continue;
+            }
+            out.push(key.as_str());
+            stack.extend(template.parents.iter().rev().map(String::as_str));
+        }
+        out
+    }
+
+    fn has_component(&self, key: &'a str, component: &str) -> bool {
+        self.ancestors(key).into_iter().any(|ancestor| {
+            self.templates[ancestor]
+                .components
+                .iter()
+                .any(|name| name.eq_ignore_ascii_case(component))
+        })
+    }
+
+    fn icon_name(&self, icon: &'a str) -> &'a str {
+        icon.parse::<usize>()
+            .ok()
+            .and_then(|row| self.icons.names.get(row))
+            .filter(|name| !name.is_empty())
+            .map_or(icon, String::as_str)
+    }
+
+    fn enabled(&self, kind: ObjectKind) -> bool {
+        self.options.enabled(PatchId::ObjectIcons, kind.key())
+    }
+
+    fn is_quest_chest(&self, node: &Node<'a>) -> bool {
+        node.kind == ObjectKind::Quest && self.has_component(node.key, "Chest")
+    }
+
+    /// `MinimapIcon` keys as the game merges them, a child's key replacing its parent's. An
+    /// open quest chest counts as hidden by its flag.
+    fn config(&self, key: &'a str, quest_chest: bool) -> IconConfig {
+        let chain = self.ancestors(key);
+        let mut merged: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+        for ancestor in chain.iter().rev() {
+            let Some(keys) = &self.templates[*ancestor].minimap else {
+                continue;
+            };
+            let mut replaced: HashSet<&str> = HashSet::new();
+            for (name, value) in keys {
+                let values = merged.entry(name.as_str()).or_default();
+                if replaced.insert(name.as_str()) {
+                    values.clear();
+                }
+                values.push(value.as_str());
+            }
+        }
+        let last = |name: &str| merged.get(name).and_then(|values| values.last().copied());
+        let flag = |name: &str| last(name).is_some_and(|value| value.eq_ignore_ascii_case("true"));
+        let list = |name: &str| -> Vec<String> {
+            merged
+                .get(name)
+                .map(|values| values.iter().map(|value| (*value).to_string()).collect())
+                .unwrap_or_default()
+        };
+        let mut config = IconConfig {
+            start_hidden: flag("start_hidden"),
+            show_flags: list("show_flag"),
+            hide_flags: list("hide_flag"),
+            show_league_flags: list("show_league_flag"),
+            hide_league_flags: list("hide_league_flag"),
+            hide_on_transition: flag("hide_on_transition"),
+            show_on_transition: flag("show_on_transition"),
+        };
+        if quest_chest
+            && let Some(open) = chain
+                .iter()
+                .map(|ancestor| &self.templates[*ancestor].open_flags)
+                .find(|flags| !flags.is_empty())
+        {
+            for flag in open {
+                if !config.hide_flags.contains(flag) {
+                    config.hide_flags.push(flag.clone());
+                }
+            }
+        }
+        config
+    }
+
+    /// What a new handler on `key` would replace: the nearest body up each `extends` line.
+    fn inherited(&self, key: &'a str, component: &str, handler: &str) -> Vec<&'a str> {
+        let mut bodies: Vec<&'a str> = Vec::new();
+        let mut seen: HashSet<&str> = HashSet::new();
+        let mut stack: Vec<&'a str> = self.templates[key]
+            .parents
+            .iter()
+            .rev()
+            .map(String::as_str)
+            .collect();
+        while let Some(next) = stack.pop() {
+            let Some((parent_key, parent)) = self.templates.get_key_value(next) else {
+                continue;
+            };
+            if seen.len() == MAX_CHAIN || !seen.insert(parent_key.as_str()) {
+                continue;
+            }
+            match parent.handler(component, handler) {
+                Some(own) => {
+                    if !bodies.contains(&own.body.as_str()) {
+                        bodies.push(own.body.as_str());
+                    }
+                }
+                None => stack.extend(parent.parents.iter().rev().map(String::as_str)),
+            }
+        }
+        bodies
+    }
+
+    /// Adds `code` to a handler of `key`. A handler the template lacks starts with what it
+    /// inherits, which goes into `copied`.
+    fn add(
+        &self,
+        key: &'a str,
+        target: (&'static str, &'static str),
+        code: String,
+        inserts: &mut Vec<Insert>,
+        copied: &mut Vec<&'a str>,
+    ) {
+        let (component, handler) = target;
+        if let Some(existing) = inserts
+            .iter_mut()
+            .find(|insert| insert.component == component && insert.handler == handler)
+        {
+            existing.code.insert(0, '\n');
+            existing.code.insert_str(0, &code);
+            return;
+        }
+        let mut code = code;
+        if !self.templates[key].defines(component, handler) {
+            for body in self.inherited(key, component, handler) {
+                code.push('\n');
+                code.push_str(body);
+                copied.push(body);
+            }
+        }
+        inserts.push(Insert {
+            component,
+            handler,
+            code,
+        });
+    }
+
+    fn plan_tree(
+        &self,
+        top: &'a str,
+        roots: &HashMap<&str, (ObjectKind, &'static [Hook])>,
+        claimed: &mut HashSet<&'a str>,
+        plan: &mut ObjectPlan,
+    ) {
+        // Without BaseEvents nothing can delete a marker when the object unloads.
+        if !self.has_component(top, "BaseEvents") {
+            return;
+        }
+        let nodes = self.walk(top, roots, claimed);
+        if !nodes
+            .iter()
+            .any(|node| node.owner && self.enabled(node.kind))
+        {
+            return;
+        }
+        let max_level = nodes
+            .iter()
+            .filter(|node| node.owner)
+            .map(|node| node.level)
+            .max()
+            .unwrap_or(0);
+
+        let mut icons: Vec<String> = Vec::new();
+        let mut owners: HashMap<&str, (IconConfig, usize)> = HashMap::new();
+        for node in nodes.iter().filter(|node| node.owner) {
+            let marker = self.style.get(node.kind);
+            let mut config = self.config(node.key, self.is_quest_chest(node));
+            if node.kind == ObjectKind::Delirium || config.show_on_transition {
+                config.start_hidden = true;
+            }
+            let code = icon_code(&mut icons, &marker.id());
+            owners.insert(node.key, (config, code));
+        }
+
+        let mut files: Vec<(&'a str, FilePlan)> = Vec::new();
+        for node in &nodes {
+            let template = &self.templates[node.key];
+            let mut inserts = Vec::new();
+            let mut copied: Vec<&'a str> = Vec::new();
+            if let Some((config, icon)) = owners.get(node.key) {
+                let enabled = self.enabled(node.kind);
+                let code = config_code(node, max_level, config, *icon, enabled);
+                self.add(
+                    node.key,
+                    ("BaseEvents", CONSTRUCTION),
+                    code,
+                    &mut inserts,
+                    &mut copied,
+                );
+                if enabled && config.has_flags() {
+                    inserts.push(Insert {
+                        component: "Functions",
+                        handler: "tps_obj_poll",
+                        code: poll_code(config),
+                    });
+                }
+                self.add(
+                    node.key,
+                    ("BaseEvents", DELETE),
+                    CLEAR.to_string(),
+                    &mut inserts,
+                    &mut copied,
+                );
+            }
+            // Hooks go where they start, and into any subtype whose own handler replaces it.
+            let transition = owners[node.owner_key].0.transition_hooks();
+            for (hooks, start) in [(node.hooks, node.root), (transition, node.owner)] {
+                for hook in hooks {
+                    let here = start
+                        || template.parents.len() > 1
+                        || template.defines(hook.component, hook.handler);
+                    // A client block may only use a component the shared part declares.
+                    if here && self.has_component(node.key, hook.component) {
+                        self.add(
+                            node.key,
+                            (hook.component, hook.handler),
+                            action_code(hook.action),
+                            &mut inserts,
+                            &mut copied,
+                        );
+                    }
+                }
+            }
+
+            let mut set_args: Vec<&str> = template.set_icons.iter().map(String::as_str).collect();
+            let mut mirror = template.has_calls;
+            for body in copied {
+                let mask = code_mask(body);
+                for call in calls(body, &mask, 0..body.len()) {
+                    mirror = true;
+                    if let CallKind::Set(arg) = call.kind {
+                        set_args.push(arg);
+                    }
+                }
+            }
+            let hide_on_set = set_args
+                .into_iter()
+                .filter(|arg| is_inactive(self.icon_name(arg)))
+                .map(str::to_string)
+                .collect();
+            if inserts.is_empty() && !mirror {
+                continue;
+            }
+            files.push((
+                node.key,
+                FilePlan {
+                    inserts,
+                    mirror,
+                    hide_on_set,
+                },
+            ));
+        }
+
+        let mut sync = Some(Insert {
+            component: "Functions",
+            handler: "tps_obj_sync",
+            code: sync_code(&icons),
+        });
+        for (key, mut file) in files {
+            // The top is an owner, so its file is always here.
+            if key == top
+                && let Some(sync) = sync.take()
+            {
+                file.inserts.insert(0, sync);
+            }
+            plan.files.insert(self.templates[key].path.clone(), file);
+        }
+    }
+
+    /// The tree under `top`, parents before children. A template another tree already took
+    /// stays there.
+    fn walk(
+        &self,
+        top: &'a str,
+        roots: &HashMap<&str, (ObjectKind, &'static [Hook])>,
+        claimed: &mut HashSet<&'a str>,
+    ) -> Vec<Node<'a>> {
+        let Some(&(top_kind, top_hooks)) = roots.get(top) else {
+            return Vec::new();
+        };
+        let mut nodes = Vec::new();
+        let mut stack = vec![(top, top_kind, top_hooks, top, 0)];
+        while let Some((key, kind, hooks, owner_key, level)) = stack.pop() {
+            if !claimed.insert(key) {
+                continue;
+            }
+            let template = &self.templates[key];
+            let root = roots.get(key);
+            let (kind, hooks) = root.copied().unwrap_or((kind, hooks));
+            // Every parent's handler runs, and a template's own handler replaces them all, so
+            // one that mixes parents gets its own that keeps every parent's code.
+            let owner = key == top
+                || root.is_some()
+                || template.minimap.is_some()
+                || template.own_lifecycle()
+                || template.parents.len() > 1
+                || (!template.open_flags.is_empty()
+                    && kind == ObjectKind::Quest
+                    && self.has_component(key, "Chest"));
+            let owner_key = if owner { key } else { owner_key };
+            nodes.push(Node {
+                key,
+                kind,
+                hooks,
+                root: root.is_some(),
+                owner,
+                owner_key,
+                level,
+            });
+            let below = level + usize::from(owner);
+            if let Some(children) = self.children.get(key) {
+                stack.extend(
+                    children
+                        .iter()
+                        .rev()
+                        .map(|child| (*child, kind, hooks, owner_key, below)),
+                );
+            }
+        }
+        nodes
+    }
+}
+
+fn own_value<'a>(template: &'a Template, name: &str) -> Option<&'a str> {
+    template
+        .minimap
+        .as_ref()?
+        .iter()
+        .rev()
+        .find(|(key, _)| key == name)
+        .map(|(_, value)| value.as_str())
+}
+
+fn icon_code(icons: &mut Vec<String>, name: &str) -> usize {
+    if let Some(code) = icons
+        .iter()
+        .position(|icon| icon.eq_ignore_ascii_case(name))
+    {
+        return code;
+    }
+    icons.push(name.to_string());
+    icons.len() - 1
+}
+
+/// Greyed out or finished icons, which the marker drops instead of copying.
+fn is_inactive(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    ["inactive", "deactiv", "notactive", "finished"]
+        .iter()
+        .any(|word| name.contains(word))
+}
+
+const CLEAR: &str = "this.tps_obj_poll_on = 0; IfExists( this.tps_obj, () { this.tps_obj.HideMinimapIcon(); this.tps_obj.Delete(); this.tps_obj = null; } );";
+/// Seconds between quest flag checks.
+const POLL_SECONDS: &str = "2.0";
+const SYNC: &str = "Call( tps_obj_sync );";
+
+fn action_code(action: Action) -> String {
+    let set = |visible: u8| format!("this.tps_obj_seen = 1; this.tps_obj_vis = {visible}; {SYNC}");
+    match action {
+        Action::Hide => set(0),
+        Action::Show => set(1),
+        Action::ShowUnlessDetonated => format!(
+            "IfState( detonate, 0, () {{ {} }}, () {{ {} }} );",
+            set(1),
+            set(0)
+        ),
+    }
+}
+
+/// Runs whenever a marker setting changes. Variables are set before construction may finish,
+/// so nothing spawns until an owner's construction marks the object ready.
+fn sync_code(icons: &[String]) -> String {
+    let mut set_icons = String::new();
+    for (code, icon) in icons.iter().enumerate() {
+        let _ = writeln!(
+            set_icons,
+            "\t\tIf( this.tps_obj_icon == {code}, () {{ this.tps_obj.SetMinimapIcon( {icon} ); }} );"
+        );
+    }
+    format!(
+        "IfExists( this.tps_obj_ready, ()
+{{
+	this.tps_obj_show = 1;
+	If( this.tps_obj_vis == 0, () {{ this.tps_obj_show = 0; }} );
+	If( this.tps_obj_flag == 1, () {{ this.tps_obj_show = 0; }} );
+	If( this.tps_obj_show == 1, ()
+	{{
+		IfExists( this.tps_obj, {{}}, ()
+		{{
+			this.tps_obj = SpawnObject( '{MARKER}' );
+			this.tps_obj.SetLocation( this.GetLocation(), 1 );
+		}} );
+{set_icons}		this.tps_obj.ShowMinimapIcon();
+	}} );
+	If( this.tps_obj_show == 0, ()
+	{{
+		IfExists( this.tps_obj, () {{ this.tps_obj.HideMinimapIcon(); }} );
+	}} );
+}} );"
+    )
+}
+
+/// Whether handlers of a parent and child both run, and in which order, is unknown. So each
+/// owner writes its settings only when no deeper owner has, and a hide that already ran
+/// keeps its result.
+fn config_code(
+    node: &Node<'_>,
+    max_level: usize,
+    config: &IconConfig,
+    icon: usize,
+    enabled: bool,
+) -> String {
+    let mut body = String::new();
+    if node.level > 0 {
+        let _ = writeln!(body, "this.tps_obj_l{} = 1;", node.level);
+    }
+    let visible = u8::from(!config.start_hidden);
+    let _ = writeln!(
+        body,
+        "IfExists( this.tps_obj_seen, {{}}, () {{ this.tps_obj_vis = {visible}; }} );"
+    );
+    let _ = writeln!(body, "this.tps_obj_icon = {icon};");
+    let poll = enabled && config.has_flags();
+    let _ = writeln!(body, "this.tps_obj_flag = {};", u8::from(!enabled));
+    body.push_str("this.tps_obj_ready = 1;\n");
+    if poll {
+        body.push_str("this.tps_obj_poll_on = 1;\nCall( tps_obj_poll );\n");
+    }
+
+    let mut code = body;
+    for level in node.level + 1..=max_level {
+        let mut wrapped = format!("IfExists( this.tps_obj_l{level}, {{}}, ()\n{{\n");
+        for line in code.lines() {
+            let _ = writeln!(wrapped, "\t{line}");
+        }
+        wrapped.push_str("} );\n");
+        code = wrapped;
+    }
+    code.push_str(SYNC);
+    code
+}
+
+/// Quest flags change while the object stays loaded, so they are checked again every few
+/// seconds until the object goes.
+fn poll_code(config: &IconConfig) -> String {
+    let mut code = String::from("this.tps_obj_flag = 0;\n");
+    let hidden = "this.tps_obj_flag = 1;";
+    for (check, flags, when_set) in [
+        ("IfQuestFlagSet", &config.show_flags, false),
+        ("IfQuestFlagSet", &config.hide_flags, true),
+        ("IfLeagueQuestFlagSet", &config.show_league_flags, false),
+        ("IfLeagueQuestFlagSet", &config.hide_league_flags, true),
+    ] {
+        for flag in flags {
+            let flag = script_name(flag);
+            let (then, otherwise) = if when_set { (hidden, "") } else { ("", hidden) };
+            let _ = writeln!(
+                code,
+                "{check}( player, {flag}, {}, {} );",
+                branch(then),
+                branch(otherwise)
+            );
+        }
+    }
+    code.push_str(SYNC);
+    let _ = write!(
+        code,
+        "\nDelay( {POLL_SECONDS}, {{ If( this.tps_obj_poll_on == 1, () {{ Call( tps_obj_poll ); }} ); }} );"
+    );
+    code
+}
+
+fn branch(code: &str) -> String {
+    if code.is_empty() {
+        "() {}".to_string()
+    } else {
+        format!("() {{ {code} }}")
+    }
+}
+
+/// Flag ids go in bare when they look like names, quoted otherwise.
+fn script_name(flag: &str) -> String {
+    if !flag.is_empty()
+        && flag
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+    {
+        flag.to_string()
+    } else {
+        format!("'{}'", flag.replace('\'', ""))
+    }
+}
+
+pub(super) fn object_icons(path: &str, bytes: &[u8], plan: Option<&ObjectPlan>) -> Result<Vec<u8>> {
+    let Some(file) = plan.and_then(|plan| plan.files.get(path)) else {
+        return Ok(bytes.to_vec());
+    };
+    let text = decode_utf16(bytes)?;
+    if text.contains(GUARD) {
+        return Ok(bytes.to_vec());
+    }
+    Ok(patch_text(&text, file).map_or_else(|| bytes.to_vec(), |out| encode_utf16_bom(&out)))
+}
+
+/// `None` leaves the file alone when its braces can't be matched.
+fn patch_text(text: &str, file: &FilePlan) -> Option<String> {
+    if !balanced(text) {
+        return None;
+    }
+    let mut out = text.to_string();
+    for insert in &file.inserts {
+        out = insert_code(&out, insert)?;
+    }
+    // After the inserts, so copied handler bodies get mirrored too. The marker code's own
+    // calls are on `this.tps_obj`, which mirroring skips.
+    if file.mirror {
+        out = mirror_calls(&out, &file.hide_on_set)?;
+    }
+    balanced(&out).then_some(out)
+}
+
+/// Marks which bytes are script, so braces in strings and comments don't count.
+fn code_mask(text: &str) -> Vec<bool> {
+    #[derive(Clone, Copy, PartialEq)]
+    enum State {
+        Code,
+        Line,
+        Block,
+        Quote(u8),
+    }
+    let bytes = text.as_bytes();
+    let mut mask = vec![false; bytes.len()];
+    let mut state = State::Code;
+    let mut i = 0;
+    while i < bytes.len() {
+        let byte = bytes[i];
+        let next = bytes.get(i + 1).copied();
+        match state {
+            State::Code => match (byte, next) {
+                (b'/', Some(b'/')) => {
+                    state = State::Line;
+                    i += 1;
+                }
+                (b'/', Some(b'*')) => {
+                    state = State::Block;
+                    i += 1;
+                }
+                (b'"' | b'\'', _) => state = State::Quote(byte),
+                _ => mask[i] = true,
+            },
+            State::Line => {
+                if byte == b'\n' {
+                    state = State::Code;
+                }
+            }
+            State::Block => {
+                if byte == b'*' && next == Some(b'/') {
+                    state = State::Code;
+                    i += 1;
+                }
+            }
+            State::Quote(quote) => {
+                if byte == quote {
+                    state = State::Code;
+                }
+            }
+        }
+        i += 1;
+    }
+    mask
+}
+
+fn balanced(text: &str) -> bool {
+    let mask = code_mask(text);
+    let mut depth = 0usize;
+    for (byte, code) in text.bytes().zip(mask) {
+        match (byte, code) {
+            (b'{', true) => depth += 1,
+            (b'}', true) => match depth.checked_sub(1) {
+                Some(next) => depth = next,
+                None => return false,
+            },
+            _ => {}
+        }
+    }
+    depth == 0
+}
+
+#[derive(Debug, Clone)]
+struct Block {
+    name: Range<usize>,
+    open: usize,
+    close: usize,
+}
+
+impl Block {
+    const fn inner(&self) -> Range<usize> {
+        self.open + 1..self.close
+    }
+}
+
+/// The `{ }` blocks directly inside `range`, each with the name written before it.
+fn blocks(text: &str, mask: &[bool], range: Range<usize>) -> Option<Vec<Block>> {
+    let bytes = text.as_bytes();
+    let mut out = Vec::new();
+    let mut depth = 0usize;
+    let mut open = 0;
+    for i in range {
+        if !mask[i] {
+            continue;
+        }
+        match bytes[i] {
+            b'{' => {
+                if depth == 0 {
+                    open = i;
+                }
+                depth += 1;
+            }
+            b'}' => {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    out.push(Block {
+                        name: name_before(bytes, mask, open),
+                        open,
+                        close: i,
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+    (depth == 0).then_some(out)
+}
+
+/// The name in `Name {` or `name = {`. Empty for an unnamed block such as `() {`.
+fn name_before(bytes: &[u8], mask: &[bool], open: usize) -> Range<usize> {
+    let skip_space = |mut end: usize| {
+        while end > 0 && (!mask[end - 1] || bytes[end - 1].is_ascii_whitespace()) {
+            end -= 1;
+        }
+        end
+    };
+    let mut end = skip_space(open);
+    if end > 0 && bytes[end - 1] == b'=' {
+        end = skip_space(end - 1);
+    }
+    let mut start = end;
+    while start > 0 && is_ident(bytes[start - 1]) {
+        start -= 1;
+    }
+    start..end
+}
+
+const fn is_ident(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || byte == b'_'
+}
+
+fn find_block(text: &str, mask: &[bool], range: Range<usize>, name: &str) -> Option<Block> {
+    blocks(text, mask, range)?
+        .into_iter()
+        .find(|block| &text[block.name.clone()] == name)
+}
+
+fn scan_template(path: &str, text: &str) -> Option<Template> {
+    let mask = code_mask(text);
+    let top = blocks(text, &mask, 0..text.len())?;
+    let mut template = Template {
+        path: path.to_string(),
+        parents: parent_paths(text, &mask),
+        ..Template::default()
+    };
+    let mut client = None;
+    for block in top {
+        let name = &text[block.name.clone()];
+        if name == "client" {
+            client.get_or_insert(block);
+            continue;
+        }
+        if name.is_empty() {
+            continue;
+        }
+        if name == "MinimapIcon" {
+            template.minimap = Some(block_keys(&text[block.inner()]));
+        }
+        if name == "StateMachine" {
+            template.open_flags = block_keys(&text[block.inner()])
+                .into_iter()
+                .filter(|(key, _)| {
+                    OPEN_STATES
+                        .iter()
+                        .any(|state| key.eq_ignore_ascii_case(state))
+                })
+                .map(|(_, flag)| flag)
+                .collect();
+        }
+        template.components.push(name.to_string());
+    }
+    if let Some(client) = client {
+        for call in calls(text, &mask, client.inner()) {
+            template.has_calls = true;
+            if let CallKind::Set(icon) = call.kind {
+                template.set_icons.push(icon.to_string());
+            }
+        }
+        for component in blocks(text, &mask, client.inner())? {
+            let component_name = &text[component.name.clone()];
+            if component_name == "MinimapIcon" {
+                template
+                    .minimap
+                    .get_or_insert_with(Vec::new)
+                    .extend(block_keys(&text[component.inner()]));
+                continue;
+            }
+            for (name, body) in handlers(text, &mask, &component)? {
+                if is_hook_key(component_name, name) {
+                    template.handlers.push(OwnHandler {
+                        component: component_name.to_string(),
+                        name: name.to_string(),
+                        body: text[body].trim().to_string(),
+                    });
+                }
+            }
+        }
+    }
+    Some(template)
+}
+
+/// Shared `StateMachine` keys that tie a quest chest's done states to quest flags.
+const OPEN_STATES: [&str; 5] = [
+    "per_player_quest_flag_state_open_1",
+    "per_player_quest_flag_state_opened_1",
+    "per_player_quest_flag_state_openUsed_1",
+    "per_player_quest_flag_state_questitemheldhide_1",
+    "per_player_quest_flag_state_questdonehide_1",
+];
+
+/// `extends` lines before the first block, skipping commented out ones.
+fn parent_paths(text: &str, mask: &[bool]) -> Vec<String> {
+    let end = text
+        .bytes()
+        .zip(mask)
+        .position(|(byte, code)| *code && byte == b'{')
+        .unwrap_or(text.len());
+    let mut start = 0;
+    let mut lines = Vec::new();
+    for line in text[..end].split_inclusive('\n') {
+        let at = start + line.len() - line.trim_start().len();
+        if mask.get(at).copied().unwrap_or(false) {
+            lines.push(line.trim());
+        }
+        start += line.len();
+    }
+    lines
+        .into_iter()
+        .filter_map(|line| line.strip_prefix("extends"))
+        .filter_map(|rest| rest.split("//").next())
+        .map(|parent| parent.trim().trim_matches('"'))
+        .filter(|parent| !parent.is_empty() && !parent.eq_ignore_ascii_case("nothing"))
+        .map(|parent| format!("{}.ot", parent.to_ascii_lowercase()))
+        .collect()
+}
+
+/// `key = value` lines of a block, values without quotes or a trailing comment.
+fn block_keys(body: &str) -> Vec<(String, String)> {
+    body.lines()
+        .filter_map(|line| {
+            let (key, value) = line.split_once('=')?;
+            let key = key.trim();
+            let value = value.split("//").next().unwrap_or_default();
+            let value = value.trim().trim_matches('"').trim();
+            (!key.is_empty() && !key.starts_with("//"))
+                .then(|| (key.to_string(), value.to_string()))
+        })
+        .collect()
+}
+
+/// Where a handler's code sits: a `{ }` block or the inside of `"..."`.
+#[derive(Debug, Clone)]
+enum Slot {
+    Block(Block),
+    Quoted(Range<usize>),
+}
+
+/// The handlers directly inside a component block, by name.
+fn handlers<'t>(
+    text: &'t str,
+    mask: &[bool],
+    component: &Block,
+) -> Option<Vec<(&'t str, Range<usize>)>> {
+    let mut out: Vec<(&str, Range<usize>)> = blocks(text, mask, component.inner())?
+        .into_iter()
+        .filter(|block| !block.name.is_empty())
+        .map(|block| (&text[block.name.clone()], block.inner()))
+        .collect();
+    out.extend(quoted_handlers(text, mask, component.inner()));
+    Some(out)
+}
+
+fn find_handler(text: &str, mask: &[bool], component: &Block, name: &str) -> Option<Slot> {
+    if let Some(block) = find_block(text, mask, component.inner(), name) {
+        return Some(Slot::Block(block));
+    }
+    quoted_handlers(text, mask, component.inner())
+        .into_iter()
+        .find(|(found, _)| *found == name)
+        .map(|(_, code)| Slot::Quoted(code))
+}
+
+/// `name = "code"` handlers directly inside `range`.
+fn quoted_handlers<'t>(
+    text: &'t str,
+    mask: &[bool],
+    range: Range<usize>,
+) -> Vec<(&'t str, Range<usize>)> {
+    let bytes = text.as_bytes();
+    let skip_space = |mut at: usize| {
+        while at < range.end && bytes[at].is_ascii_whitespace() {
+            at += 1;
+        }
+        at
+    };
+    let mut out = Vec::new();
+    let mut depth = 0usize;
+    let mut i = range.start;
+    while i < range.end {
+        if !mask[i] {
+            i += 1;
+            continue;
+        }
+        match bytes[i] {
+            b'{' => depth += 1,
+            b'}' => depth = depth.saturating_sub(1),
+            byte if depth == 0 && is_ident(byte) && (i == 0 || !is_ident(bytes[i - 1])) => {
+                let start = i;
+                while i < range.end && is_ident(bytes[i]) {
+                    i += 1;
+                }
+                let at = skip_space(i);
+                if bytes.get(at) == Some(&b'=') {
+                    let open = skip_space(at + 1);
+                    if open < range.end
+                        && bytes[open] == b'"'
+                        && let Some(len) = text[open + 1..range.end].find('"')
+                    {
+                        out.push((&text[start..i], open + 1..open + 1 + len));
+                    }
+                }
+                continue;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    out
+}
+
+#[derive(Debug, PartialEq)]
+enum CallKind<'a> {
+    Hide,
+    Show,
+    Set(&'a str),
+}
+
+#[derive(Debug)]
+struct Call<'a> {
+    kind: CallKind<'a>,
+    /// Where code can follow the call's statement.
+    end: usize,
+    needs_semicolon: bool,
+}
+
+/// The template's own icon calls inside `range`: bare ones or `this.` ones, never another
+/// object's.
+fn calls<'a>(text: &'a str, mask: &[bool], range: Range<usize>) -> Vec<Call<'a>> {
+    let bytes = text.as_bytes();
+    let mut out = Vec::new();
+    for name in ["HideMinimapIcon", "ShowMinimapIcon", "SetMinimapIcon"] {
+        for (offset, _) in text[range.clone()].match_indices(name) {
+            let start = range.start + offset;
+            if !mask[start] || !own_call(bytes, start) {
+                continue;
+            }
+            let mut open = start + name.len();
+            while open < bytes.len() && bytes[open].is_ascii_whitespace() {
+                open += 1;
+            }
+            if bytes.get(open) != Some(&b'(') {
+                continue;
+            }
+            let Some(close) = closing_paren(bytes, mask, open) else {
+                continue;
+            };
+            let kind = match name {
+                "HideMinimapIcon" => CallKind::Hide,
+                "ShowMinimapIcon" => CallKind::Show,
+                _ => {
+                    let arg = text[open + 1..close]
+                        .trim()
+                        .trim_matches(['\'', '"'])
+                        .trim();
+                    if arg.is_empty() || !arg.bytes().all(is_ident) {
+                        continue;
+                    }
+                    CallKind::Set(arg)
+                }
+            };
+            let mut after = close + 1;
+            while after < bytes.len() && bytes[after].is_ascii_whitespace() {
+                after += 1;
+            }
+            let (end, needs_semicolon) = if bytes.get(after) == Some(&b';') {
+                (after + 1, false)
+            } else {
+                (close + 1, true)
+            };
+            out.push(Call {
+                kind,
+                end,
+                needs_semicolon,
+            });
+        }
+    }
+    out.sort_by_key(|call| call.end);
+    out
+}
+
+fn own_call(bytes: &[u8], start: usize) -> bool {
+    let before = &bytes[..start];
+    match before.last() {
+        Some(b'.') => {
+            let Some(rest) = before.strip_suffix(b"this.") else {
+                return false;
+            };
+            rest.last()
+                .is_none_or(|byte| !is_ident(*byte) && *byte != b'.')
+        }
+        Some(byte) => !is_ident(*byte),
+        None => true,
+    }
+}
+
+fn closing_paren(bytes: &[u8], mask: &[bool], open: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    for (i, byte) in bytes.iter().enumerate().skip(open) {
+        if !mask[i] {
+            continue;
+        }
+        match byte {
+            b'(' => depth += 1,
+            b')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(i);
+                }
+            }
+            b'{' | b'}' | b';' => return None,
+            _ => {}
+        }
+    }
+    None
+}
+
+fn mirror_calls(text: &str, hide_on_set: &[String]) -> Option<String> {
+    let mask = code_mask(text);
+    let top = blocks(text, &mask, 0..text.len())?;
+    let client = top
+        .into_iter()
+        .find(|block| &text[block.name.clone()] == "client")?;
+    let mut out = text.to_string();
+    for call in calls(text, &mask, client.inner()).into_iter().rev() {
+        let code = match call.kind {
+            CallKind::Hide => action_code(Action::Hide),
+            CallKind::Show => action_code(Action::Show),
+            CallKind::Set(arg)
+                if hide_on_set
+                    .iter()
+                    .any(|name| name.eq_ignore_ascii_case(arg)) =>
+            {
+                action_code(Action::Hide)
+            }
+            CallKind::Set(_) => continue,
+        };
+        let semicolon = if call.needs_semicolon { ";" } else { "" };
+        out.insert_str(call.end, &format!("{semicolon} {code}"));
+    }
+    Some(out)
+}
+
+/// Adds `insert.code` to the start of a client handler, creating the handler, its component
+/// or the client block when missing.
+fn insert_code(text: &str, insert: &Insert) -> Option<String> {
+    let mask = code_mask(text);
+    let top = blocks(text, &mask, 0..text.len())?;
+    let handler_block = || {
+        format!(
+            "\t\t{} =\r\n\t\t{{\r\n{}\t\t}}\r\n",
+            insert.handler,
+            indent(&insert.code, 3)
+        )
+    };
+    let component_block = || {
+        format!(
+            "\t{}\r\n\t{{\r\n{}\t}}\r\n",
+            insert.component,
+            handler_block()
+        )
+    };
+    let Some(client) = top
+        .iter()
+        .find(|block| &text[block.name.clone()] == "client")
+    else {
+        let mut out = text.trim_end_matches(['\r', '\n']).to_string();
+        out.push_str("\r\n\r\nclient\r\n{\r\n");
+        out.push_str(&component_block());
+        out.push_str("}\r\n");
+        return Some(out);
+    };
+    let components: Vec<Block> = blocks(text, &mask, client.inner())?
+        .into_iter()
+        .filter(|block| &text[block.name.clone()] == insert.component)
+        .collect();
+    // A component written twice may hold the handler in a later block.
+    let found = components.iter().find_map(|component| {
+        find_handler(text, &mask, component, insert.handler).map(|slot| (component, slot))
+    });
+    let (at, add) = match (components.first(), found) {
+        (None, _) => (client.open + 1, component_block()),
+        (Some(component), None) => (component.open + 1, handler_block()),
+        (Some(_), Some((_, slot))) => match slot {
+            Slot::Block(handler) => (handler.open + 1, indent(&insert.code, 3)),
+            Slot::Quoted(code) => {
+                // `name = "code"` becomes a block that starts with the insert.
+                let mut out = String::with_capacity(text.len() + insert.code.len() + 32);
+                out.push_str(text[..code.start - 1].trim_end());
+                out.push_str("\r\n\t\t{\r\n");
+                out.push_str(&indent(&insert.code, 3));
+                out.push_str(&indent(text[code.clone()].trim(), 3));
+                out.push_str("\t\t}");
+                out.push_str(&text[code.end + 1..]);
+                return Some(out);
+            }
+        },
+    };
+    let mut out = String::with_capacity(text.len() + add.len() + 2);
+    out.push_str(&text[..at]);
+    out.push_str("\r\n");
+    out.push_str(add.trim_end_matches(['\r', '\n']));
+    out.push_str(&text[at..]);
+    Some(out)
+}
+
+fn indent(code: &str, tabs: usize) -> String {
+    let prefix = "\t".repeat(tabs);
+    let mut out = String::new();
+    for line in code.lines() {
+        out.push_str(&prefix);
+        out.push_str(line);
+        out.push_str("\r\n");
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn template(path: &str, text: &str) -> (String, Template) {
+        let template = scan_template(path, &text.replace('\n', "\r\n")).unwrap();
+        (path.to_string(), template)
+    }
+
+    fn options(on: &[ObjectKind]) -> PatchOptions {
+        let mut options = PatchOptions::new();
+        for kind in ObjectKind::ALL {
+            options.set(PatchId::ObjectIcons, kind.key(), on.contains(&kind));
+        }
+        options
+    }
+
+    fn plan_for(files: &[(&str, &str)], on: &[ObjectKind], style: &ObjectIconStyle) -> ObjectPlan {
+        let templates: HashMap<String, Template> = files
+            .iter()
+            .map(|(path, text)| template(path, text))
+            .collect();
+        let names: Vec<String> = (0..10).map(|row| format!("Row{row}")).collect();
+        let icons = IconTable { names };
+        build_plan(&templates, &icons, &options(on), style)
+    }
+
+    fn patched(plan: &ObjectPlan, path: &str, text: &str) -> String {
+        let bytes = encode_utf16_bom(&text.replace('\n', "\r\n"));
+        let out = object_icons(path, &bytes, Some(plan)).unwrap();
+        decode_utf16(&out).unwrap()
+    }
+
+    /// An essence monolith.
+    const WAYPOINT: &str = "metadata/miscellaneousobjects/monolith.ot";
+    const WAYPOINT_TEXT: &str = "version 3\nextends \"nothing\"\n\nBaseEvents\n{\n}\n\nMinimapIcon\n{\n\ticon = 9\n}\n\nclient\n{\n\tRender\n\t{\n\t}\n}\n";
+
+    #[test]
+    fn mask_skips_braces_in_strings_and_comments() {
+        let text = "a { /* it's { */ b = \"}\" // }\n c = '{' }";
+        assert!(balanced(text));
+        let mask = code_mask(text);
+        let found = blocks(text, &mask, 0..text.len()).unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(&text[found[0].name.clone()], "a");
+        assert!(!balanced("a { b } }"));
+    }
+
+    #[test]
+    fn calls_find_only_the_templates_own_icon_calls() {
+        let text = "client\n{\n\tx = { HideMinimapIcon(); this.ShowMinimapIcon() }\n\ty = { obj.HideMinimapIcon(); SetMinimapIconText( a ); SetMinimapIcon( 'AbyssPitInactive' ); }\n\tz = { // HideMinimapIcon();\n\t\tw = \"ShowMinimapIcon()\"; this.tps.HideMinimapIcon(); }\n}";
+        let mask = code_mask(text);
+        let found = calls(text, &mask, 0..text.len());
+        let kinds: Vec<&CallKind<'_>> = found.iter().map(|call| &call.kind).collect();
+        assert_eq!(
+            kinds,
+            [
+                &CallKind::Hide,
+                &CallKind::Show,
+                &CallKind::Set("AbyssPitInactive")
+            ]
+        );
+        assert!(!found[0].needs_semicolon);
+        assert!(found[1].needs_semicolon);
+    }
+
+    #[test]
+    fn insert_merges_into_handlers_or_builds_what_is_missing() {
+        let insert = |component, handler| Insert {
+            component,
+            handler,
+            code: "Foo();".to_string(),
+        };
+        let text =
+            "a\r\nclient\n{\r\n\tBaseEvents\r\n\t{\r\n\t\ton_delete = { Bar() }\r\n\t}\r\n}\r\n";
+        let merged = insert_code(text, &insert("BaseEvents", "on_delete")).unwrap();
+        assert!(merged.contains("on_delete = {\r\n\t\t\tFoo(); Bar() }"));
+        let handler = insert_code(text, &insert("BaseEvents", "on_construction_complete")).unwrap();
+        assert!(handler.contains(
+            "\t{\r\n\t\ton_construction_complete =\r\n\t\t{\r\n\t\t\tFoo();\r\n\t\t}\r\n\t\ton_delete"
+        ));
+        let component = insert_code(text, &insert("Functions", "tps")).unwrap();
+        assert!(component.contains(
+            "client\n{\r\n\tFunctions\r\n\t{\r\n\t\ttps =\r\n\t\t{\r\n\t\t\tFoo();\r\n\t\t}\r\n\t}\r\n\tBaseEvents"
+        ));
+        let appended = insert_code("a\r\n", &insert("BaseEvents", "on_delete")).unwrap();
+        assert!(appended.ends_with(
+            "a\r\n\r\nclient\r\n{\r\n\tBaseEvents\r\n\t{\r\n\t\ton_delete =\r\n\t\t{\r\n\t\t\tFoo();\r\n\t\t}\r\n\t}\r\n}\r\n"
+        ));
+        for out in [merged, handler, component, appended] {
+            assert!(balanced(&out));
+        }
+    }
+
+    #[test]
+    fn a_root_gets_the_marker_code_and_its_chosen_icon() {
+        let plan = plan_for(
+            &[(WAYPOINT, WAYPOINT_TEXT)],
+            &[ObjectKind::Essences],
+            &ObjectIconStyle::DEFAULT,
+        );
+        let text = patched(&plan, WAYPOINT, WAYPOINT_TEXT);
+        assert!(text.contains(&format!("SpawnObject( '{MARKER}' )")));
+        assert!(text.contains(
+            "If( this.tps_obj_icon == 0, () { this.tps_obj.SetMinimapIcon( LootFilterSmallPurpleHexagon ); } );"
+        ));
+        assert!(text.contains("on_construction_complete =\r\n\t\t{\r\n\t\t\tIfExists( this.tps_obj_seen, {}, () { this.tps_obj_vis = 1; } );"));
+        assert!(text.contains(&format!("on_delete =\r\n\t\t{{\r\n\t\t\t{CLEAR}")));
+        assert!(balanced(&text));
+        assert!(!text.replace("\r\n", "").contains('\n'));
+
+        let again = object_icons(WAYPOINT, &encode_utf16_bom(&text), Some(&plan)).unwrap();
+        assert_eq!(decode_utf16(&again).unwrap(), text);
+    }
+
+    #[test]
+    fn the_chosen_look_picks_the_loot_filter_icon() {
+        let mut style = ObjectIconStyle::DEFAULT;
+        style.essences = MarkerIcon::new(IconSize::Large, IconColor::Red, IconShape::Star);
+        let plan = plan_for(
+            &[(WAYPOINT, WAYPOINT_TEXT)],
+            &[ObjectKind::Essences],
+            &style,
+        );
+        let text = patched(&plan, WAYPOINT, WAYPOINT_TEXT);
+        assert!(text.contains("SetMinimapIcon( LootFilterLargeRedStar )"));
+        assert!(!text.contains("Row9") && !text.contains("PurpleHexagon"));
+    }
+
+    #[test]
+    fn subtypes_mirror_their_icon_calls_and_set_their_own_settings() {
+        let child_path = "metadata/miscellaneousobjects/waypointlocked.ot";
+        let child = "version 3\nextends \"Metadata/MiscellaneousObjects/Monolith\"\n\nMinimapIcon\n{\n\tshow_flag = \"Has-Key\"\n\thide_flag = Done\n}\n\nclient\n{\n\tStateMachine\n\t{\n\t\tcreate_state_locked_1 = { HideMinimapIcon(); SetMinimapIcon( Row3Inactive ); }\n\t\ton_state_locked_0 = { SetMinimapIcon( 7 ) }\n\t}\n}\n";
+        let plan = plan_for(
+            &[(WAYPOINT, WAYPOINT_TEXT), (child_path, child)],
+            &[ObjectKind::Essences],
+            &ObjectIconStyle::DEFAULT,
+        );
+        let text = patched(&plan, child_path, child);
+        let hide = "this.tps_obj_seen = 1; this.tps_obj_vis = 0; Call( tps_obj_sync );";
+        assert!(text.contains(&format!(
+            "HideMinimapIcon(); {hide} SetMinimapIcon( Row3Inactive ); {hide} }}"
+        )));
+        // An icon that stays active changes nothing on the marker.
+        assert!(text.contains("on_state_locked_0 = { SetMinimapIcon( 7 ) }"));
+        assert!(text.contains(
+            "IfQuestFlagSet( player, 'Has-Key', () {}, () { this.tps_obj_flag = 1; } );"
+        ));
+        assert!(
+            text.contains("IfQuestFlagSet( player, Done, () { this.tps_obj_flag = 1; }, () {} );")
+        );
+        assert!(text.contains("this.tps_obj_l1 = 1;"));
+        assert!(!text.contains("tps_obj_sync =\r\n"));
+        assert!(balanced(&text));
+
+        let root = patched(&plan, WAYPOINT, WAYPOINT_TEXT);
+        // The parent skips its settings when the subtype already wrote its own.
+        assert!(root.contains(
+            "IfExists( this.tps_obj_l1, {}, ()\r\n\t\t\t{\r\n\t\t\t\tIfExists( this.tps_obj_seen"
+        ));
+        assert!(root.contains("this.tps_obj.SetMinimapIcon( LootFilterSmallPurpleHexagon );"));
+        assert!(!root.contains("Row7"));
+    }
+
+    #[test]
+    fn quest_objects_are_found_by_their_icon() {
+        let quest = "metadata/quest/thing.ot";
+        let text = "version 3\nextends \"nothing\"\n\nBaseEvents\n{\n}\n\nMinimapIcon\n{\n\ticon = \"QuestObject\"\n}\n";
+        let plan = plan_for(
+            &[(quest, text)],
+            &[ObjectKind::Quest],
+            &ObjectIconStyle::DEFAULT,
+        );
+        assert!(plan.targets(quest));
+        let out = patched(&plan, quest, text);
+        assert!(out.contains("SetMinimapIcon( LootFilterSmallYellowUpsideDownHouse )"));
+        assert!(out.trim_end().ends_with('}'));
+    }
+
+    #[test]
+    fn ritual_altars_are_found_by_their_icon_and_drop_the_marker_when_done() {
+        let altar = "metadata/terrain/leagues/ritual/altar.ot";
+        let text = "version 3\nextends \"nothing\"\n\nBaseEvents\n{\n}\n\nMinimapIcon\n{\n\ticon = \"RitualRune\"\n}\n\nclient\n{\n\tStateMachine\n\t{\n\t\ton_state_current_state_3 = { SetMinimapIcon( RitualRuneFinished ); }\n\t}\n}\n";
+        let plan = plan_for(
+            &[(altar, text)],
+            &[ObjectKind::Ritual],
+            &ObjectIconStyle::DEFAULT,
+        );
+        let out = patched(&plan, altar, text);
+        assert!(out.contains("this.tps_obj.SetMinimapIcon( LootFilterSmallRedCircle )"));
+        assert!(out.contains(
+            "SetMinimapIcon( RitualRuneFinished ); this.tps_obj_seen = 1; this.tps_obj_vis = 0;"
+        ));
+        let none = plan_for(
+            &[(altar, text)],
+            &[ObjectKind::Quest],
+            &ObjectIconStyle::DEFAULT,
+        );
+        assert!(!none.targets(altar));
+    }
+
+    #[test]
+    fn missing_components_skip_the_tree_or_the_hook() {
+        let no_events = "version 3\nextends \"nothing\"\n\nMinimapIcon\n{\n\ticon = 9\n}\n";
+        let plan = plan_for(
+            &[(WAYPOINT, no_events)],
+            &[ObjectKind::Essences],
+            &ObjectIconStyle::DEFAULT,
+        );
+        assert!(!plan.targets(WAYPOINT));
+
+        let shrine = "metadata/shrines/shrine.ot";
+        let without =
+            "version 3\nextends \"nothing\"\n\nBaseEvents\n{\n}\n\nMinimapIcon\n{\n\ticon = 7\n}\n";
+        let plan = plan_for(
+            &[(shrine, without)],
+            &[ObjectKind::Shrines],
+            &ObjectIconStyle::DEFAULT,
+        );
+        assert!(!patched(&plan, shrine, without).contains("InteractionAction"));
+        let with = without.replace(
+            "BaseEvents\n{\n}\n",
+            "BaseEvents\n{\n}\n\nInteractionAction\n{\n}\n",
+        );
+        let plan = plan_for(
+            &[(shrine, &with)],
+            &[ObjectKind::Shrines],
+            &ObjectIconStyle::DEFAULT,
+        );
+        let out = patched(&plan, shrine, &with);
+        assert!(out.contains("on_interaction_started"));
+        assert!(!out.contains("on_spawned_dead"));
+        let alive = with.replace("BaseEvents\n{\n}\n", "BaseEvents\n{\n}\n\nLife\n{\n}\n");
+        let plan = plan_for(
+            &[(shrine, &alive)],
+            &[ObjectKind::Shrines],
+            &ObjectIconStyle::DEFAULT,
+        );
+        let out = patched(&plan, shrine, &alive);
+        assert!(out.contains("on_spawned_dead"));
+        assert!(out.contains("on_death"));
+    }
+
+    #[test]
+    fn a_new_handler_keeps_the_code_it_replaces() {
+        let root = WAYPOINT_TEXT.replace(
+            "\tRender\n\t{\n\t}\n",
+            "\tBaseEvents\n\t{\n\t\ton_construction_complete = { Foo(); SetMinimapIcon( 7 ); }\n\t}\n",
+        );
+        let child_path = "metadata/miscellaneousobjects/waypointsmall.ot";
+        let child = "version 3\nextends \"Metadata/MiscellaneousObjects/Monolith\"\n\nMinimapIcon\n{\n\ticon = 3\n}\n";
+        let plan = plan_for(
+            &[(WAYPOINT, &root), (child_path, child)],
+            &[ObjectKind::Essences],
+            &ObjectIconStyle::DEFAULT,
+        );
+        let text = patched(&plan, child_path, child);
+        let start = text.find("on_construction_complete").unwrap();
+        let handler = &text[start..];
+        let config = handler.find("this.tps_obj_ready = 1;").unwrap();
+        let copied = handler.find("Foo();").unwrap();
+        assert!(config < copied);
+        assert!(handler.contains("Foo(); SetMinimapIcon( 7 );"));
+        assert_eq!(patched(&plan, WAYPOINT, &root).matches("Foo();").count(), 1);
+    }
+
+    #[test]
+    fn every_parent_counts_and_mixed_parents_keep_all_their_code() {
+        let mixin_path = "metadata/misc/mixin.ot";
+        let mixin = "version 3\nextends \"nothing\"\n\nclient\n{\n\tBaseEvents\n\t{\n\t\ton_construction_complete = { Bar(); }\n\t}\n}\n";
+        let mixed_path = "metadata/misc/mixed.ot";
+        let mixed = "version 3\nextends \"Metadata/Misc/Mixin\"\nextends \"Metadata/MiscellaneousObjects/Monolith\"\n\nclient\n{\n\tStateMachine\n\t{\n\t\ton_state_off_1 = { HideMinimapIcon(); }\n\t}\n}\n";
+        let plan = plan_for(
+            &[
+                (WAYPOINT, WAYPOINT_TEXT),
+                (mixin_path, mixin),
+                (mixed_path, mixed),
+            ],
+            &[ObjectKind::Essences],
+            &ObjectIconStyle::DEFAULT,
+        );
+        assert!(!plan.targets(mixin_path));
+        let text = patched(&plan, mixed_path, mixed);
+        assert!(text.contains("HideMinimapIcon(); this.tps_obj_seen = 1; this.tps_obj_vis = 0;"));
+        let start = text.find("on_construction_complete").unwrap();
+        assert!(text[start..].contains("this.tps_obj_ready = 1;"));
+        assert!(text[start..].contains("Bar();"));
+    }
+
+    #[test]
+    fn hooks_reach_subtypes_that_replace_the_handler() {
+        let breach = "metadata/miscellaneousobjects/breach/breachobject.ot";
+        let root = "version 3\nextends \"nothing\"\n\nBaseEvents\n{\n}\n\nTransitionable\n{\n}\n\nMinimapIcon\n{\n\ticon = 4\n}\n\nclient\n{\n\tTransitionable\n\t{\n\t\ton_transition = { A(); }\n\t}\n}\n";
+        let child_path = "metadata/miscellaneousobjects/breach/breachsmall.ot";
+        let child = "version 3\nextends \"Metadata/MiscellaneousObjects/Breach/BreachObject\"\n\nclient\n{\n\tTransitionable\n\t{\n\t\ton_transition = { B(); }\n\t}\n}\n";
+        let plan = plan_for(
+            &[(breach, root), (child_path, child)],
+            &[ObjectKind::Breaches],
+            &ObjectIconStyle::DEFAULT,
+        );
+        let hide = "this.tps_obj_seen = 1; this.tps_obj_vis = 0; Call( tps_obj_sync );";
+        let text = patched(&plan, child_path, child);
+        assert!(text.contains(&format!("on_transition = {{\r\n\t\t\t{hide} B(); }}")));
+        assert!(!text.contains("A();"));
+        let text = patched(&plan, breach, root);
+        assert!(text.contains(&format!("on_transition = {{\r\n\t\t\t{hide} A(); }}")));
+        assert!(text.contains("create_transitioned"));
+    }
+
+    #[test]
+    fn quest_flags_are_checked_again_until_the_object_goes() {
+        let quest = "metadata/quest/corpse.ot";
+        let text = "version 3\nextends \"nothing\"\n\nBaseEvents\n{\n}\n\nMinimapIcon\n{\n\ticon = QuestObject // shown until used\n\thide_flag = Used\n}\n";
+        let plan = plan_for(
+            &[(quest, text)],
+            &[ObjectKind::Quest],
+            &ObjectIconStyle::DEFAULT,
+        );
+        let out = patched(&plan, quest, text);
+        assert!(out.contains("this.tps_obj_poll_on = 1;\r\n\t\t\tCall( tps_obj_poll );"));
+        let start = out.find("tps_obj_poll =").unwrap();
+        let poll = &out[start..];
+        assert!(
+            poll.contains("IfQuestFlagSet( player, Used, () { this.tps_obj_flag = 1; }, () {} );")
+        );
+        assert!(poll.contains(
+            "Delay( 2.0, { If( this.tps_obj_poll_on == 1, () { Call( tps_obj_poll ); } ); } );"
+        ));
+        assert!(out.contains(&format!("on_delete =\r\n\t\t{{\r\n\t\t\t{CLEAR}")));
+        assert!(CLEAR.starts_with("this.tps_obj_poll_on = 0;"));
+
+        let plain = plan_for(
+            &[(WAYPOINT, WAYPOINT_TEXT)],
+            &[ObjectKind::Essences],
+            &ObjectIconStyle::DEFAULT,
+        );
+        assert!(!patched(&plain, WAYPOINT, WAYPOINT_TEXT).contains("tps_obj_poll ="));
+    }
+
+    #[test]
+    fn opened_quest_chests_drop_their_marker() {
+        let chest_path = "metadata/chests/chest.ot";
+        let chest = "version 3\nextends \"nothing\"\n\nBaseEvents\n{\n}\n\nChest\n{\n}\n";
+        let quest_path = "metadata/chests/questchest.ot";
+        let quest = "version 3\nextends \"Metadata/Chests/Chest\"\n\nMinimapIcon\n{\n\ticon = QuestObject\n}\n";
+        let box_path = "metadata/chests/lutebox.ot";
+        let lute = "version 3\nextends \"Metadata/Chests/QuestChest\"\n\nStateMachine\n{\n\tper_player_quest_flag_state_open_1 = \"Delivered\"\n\tper_player_quest_flag_state_openused_1 = \"Used\"\n\tper_player_quest_flag_state_opened_1 = \"Used\"\n}\n";
+        let plan = plan_for(
+            &[(chest_path, chest), (quest_path, quest), (box_path, lute)],
+            &[ObjectKind::Quest],
+            &ObjectIconStyle::DEFAULT,
+        );
+        assert!(!plan.targets(chest_path));
+        assert!(
+            patched(&plan, quest_path, quest).contains(
+                "on_open =\r\n\t\t{\r\n\t\t\tthis.tps_obj_seen = 1; this.tps_obj_vis = 0;"
+            )
+        );
+        let out = patched(&plan, box_path, lute);
+        for flag in ["Delivered", "Used"] {
+            let check = format!(
+                "IfQuestFlagSet( player, {flag}, () {{ this.tps_obj_flag = 1; }}, () {{}} );"
+            );
+            assert_eq!(out.matches(&check).count(), 1, "{flag}");
+        }
+    }
+
+    #[test]
+    fn commented_extends_and_repeated_components_are_handled() {
+        let text = "version 3\r\n/* extends \"Metadata/Old\" */\r\n// extends \"Metadata/Older\"\r\nextends \"Metadata/New\"\r\n\r\nA\r\n{\r\n}\r\n";
+        assert_eq!(parent_paths(text, &code_mask(text)), ["metadata/new.ot"]);
+
+        let insert = Insert {
+            component: "StateMachine",
+            handler: "on_state_b_1",
+            code: "Foo();".to_string(),
+        };
+        let text = "client\r\n{\r\n\tStateMachine\r\n\t{\r\n\t\ton_state_a_1 = { A(); }\r\n\t}\r\n\tStateMachine\r\n\t{\r\n\t\ton_state_b_1 = { B(); }\r\n\t}\r\n}\r\n";
+        let out = insert_code(text, &insert).unwrap();
+        assert!(out.contains("on_state_b_1 = {\r\n\t\t\tFoo(); B(); }"));
+        assert_eq!(out.matches("on_state_b_1").count(), 1);
+    }
+
+    #[test]
+    fn quoted_handlers_become_blocks() {
+        let insert = Insert {
+            component: "StateMachine",
+            handler: "on_state_open_1",
+            code: "Foo();".to_string(),
+        };
+        let text = "client\r\n{\r\n\tStateMachine\r\n\t{\r\n\t\ton_state_open_1 = \"Bar( 'x' );\"\r\n\t}\r\n}\r\n";
+        let mask = code_mask(text);
+        let component = find_block(text, &mask, 0..text.len(), "client")
+            .and_then(|client| find_block(text, &mask, client.inner(), "StateMachine"))
+            .unwrap();
+        let found = handlers(text, &mask, &component).unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(&text[found[0].1.clone()], "Bar( 'x' );");
+        let out = insert_code(text, &insert).unwrap();
+        assert!(out.contains(
+            "on_state_open_1 =\r\n\t\t{\r\n\t\t\tFoo();\r\n\t\t\tBar( 'x' );\r\n\t\t}\r\n\t}"
+        ));
+        assert!(balanced(&out));
+    }
+
+    #[test]
+    fn unchecked_kinds_change_nothing() {
+        let plan = plan_for(
+            &[(WAYPOINT, WAYPOINT_TEXT)],
+            &[ObjectKind::Exits],
+            &ObjectIconStyle::DEFAULT,
+        );
+        assert!(!plan.targets(WAYPOINT));
+    }
+
+    #[test]
+    fn inactive_icon_names_are_recognized() {
+        for name in [
+            "AbyssPitInactive",
+            "TitanGrottoEntranceInActive",
+            "DeliriumShardRedDeactive",
+            "Expedition2RemnantDeactivated",
+        ] {
+            assert!(is_inactive(name), "{name}");
+        }
+        assert!(is_inactive("RitualRuneFinished"));
+        assert!(!is_inactive("Checkpoint"));
+    }
+}

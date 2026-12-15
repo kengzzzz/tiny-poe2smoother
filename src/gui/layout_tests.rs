@@ -10,8 +10,8 @@ use egui_kittest::kittest::{Queryable, by};
 use tiny_poe2smoother::app::{AppStatus, PatchState};
 use tiny_poe2smoother::install::InstallLayout;
 use tiny_poe2smoother::patches::{
-    EffectLevel, EffectSkillCatalogEntry, IconColor, IconShape, MinimapStyle, MtxCatalogEntry,
-    PatchId, all_patches,
+    EffectLevel, EffectSkillCatalogEntry, IconColor, IconShape, IconSize, MinimapStyle,
+    MtxCatalogEntry, ObjectIconStyle, PatchId, all_patches,
 };
 
 use super::settings::GROUPS;
@@ -529,7 +529,7 @@ fn monster_icon_picker_edits_the_style_and_fits_the_window() {
     let mut harness = harness(monster_icons_open(), MIN);
     harness.get_by_label("Rare icon").click();
     harness.run_steps(4);
-    for label in ["Game icon", "Large", "Purple", "Upside-down house"] {
+    for label in ["Large", "Purple", "Upside-down house"] {
         let rect = rect(&harness, label);
         assert!(inside(rect, MIN), "{label} at {rect:?}");
     }
@@ -546,22 +546,52 @@ fn monster_icon_picker_edits_the_style_and_fits_the_window() {
 }
 
 #[test]
-fn only_rare_and_unique_offer_the_game_icon() {
-    for (button, game) in [
-        ("Normal icon", false),
-        ("Magic icon", false),
-        ("Rare icon", true),
-        ("Unique icon", true),
+fn icon_size_is_one_control_as_wide_as_the_shape_grid() {
+    let mut harness = harness(monster_icons_open(), DEFAULT);
+    harness.get_by_label("Rare icon").click();
+    harness.run_steps(4);
+    let (small, medium, large) = (
+        rect(&harness, "Small"),
+        rect(&harness, "Medium"),
+        rect(&harness, "Large"),
+    );
+    let (circle, triangle) = (rect(&harness, "Circle"), rect(&harness, "Triangle"));
+    assert!(
+        (small.left() - circle.left()).abs() < 0.5,
+        "{small:?} {circle:?}"
+    );
+    assert!(
+        (large.right() - triangle.right()).abs() < 0.5,
+        "{large:?} {triangle:?}"
+    );
+    assert!(
+        (small.right() - medium.left()).abs() < 0.5 && (medium.right() - large.left()).abs() < 0.5
+    );
+    assert!((small.width() - large.width()).abs() < 0.5);
+
+    harness.get_by_label("Small").click();
+    harness.run_steps(2);
+    assert_eq!(harness.state().monster_icons.rare.size, IconSize::Small);
+    assert!(
+        harness.query_by_label("Kite").is_some(),
+        "picker stays open"
+    );
+}
+
+/// The game only draws its own monster and object icons right next to the player.
+#[test]
+fn no_picker_offers_the_game_icon() {
+    for (state, button) in [
+        (monster_icons_open(), "Rare icon"),
+        (monster_icons_open(), "Unique icon"),
+        (object_icons_open(), "Ritual icon"),
+        (object_icons_open(), "Checkpoints icon"),
     ] {
-        let mut harness = harness(monster_icons_open(), DEFAULT);
+        let mut harness = harness(state, DEFAULT);
         harness.get_by_label(button).click();
         harness.run_steps(4);
         assert!(harness.query_by_label("Kite").is_some(), "{button}");
-        assert_eq!(
-            harness.query_by_label("Game icon").is_some(),
-            game,
-            "{button}"
-        );
+        assert!(harness.query_by_label("Game icon").is_none(), "{button}");
     }
 }
 
@@ -577,6 +607,61 @@ fn monster_icon_picker_closes_when_the_patch_turns_off() {
         .remove(&PatchId::MonsterIcons);
     harness.run_steps(4);
     assert!(harness.query_by_label("Kite").is_none());
+}
+
+fn object_icons_open() -> GuiApp {
+    let mut app = monster_icons_open();
+    app.selected_patches.insert(PatchId::ObjectIcons);
+    app
+}
+
+#[test]
+fn object_icon_buttons_line_up_and_fit_the_window() {
+    for size in [MIN, DEFAULT] {
+        let harness = harness(object_icons_open(), size);
+        let lefts: Vec<f32> = [
+            "Checkpoints icon",
+            "Essences icon",
+            "Breaches icon",
+            "Delirium icon",
+            "Quest objects icon",
+        ]
+        .into_iter()
+        .map(|label| rect(&harness, label).left())
+        .collect();
+        assert!(
+            lefts.iter().all(|left| (left - lefts[0]).abs() < 0.5),
+            "{size:?} {lefts:?}"
+        );
+        for label in [
+            "Exits icon",
+            "Shrines icon",
+            "Expedition icon",
+            "Ritual icon",
+        ] {
+            let rect = rect(&harness, label);
+            assert!(rect.right() <= size[0], "{label} at {rect:?} in {size:?}");
+        }
+    }
+}
+
+#[test]
+fn object_icon_picker_edits_the_style_and_fits_the_window() {
+    let mut harness = harness(object_icons_open(), MIN);
+    harness.get_by_label("Essences icon").click();
+    harness.run_steps(4);
+    for label in ["Large", "Purple", "Upside-down house"] {
+        let rect = rect(&harness, label);
+        assert!(inside(rect, MIN), "{label} at {rect:?}");
+    }
+    harness.get_by_label("Kite").click();
+    harness.run_steps(2);
+    let essences = harness.state().object_icons.essences;
+    assert_eq!(essences.shape, IconShape::Kite);
+    assert_eq!(
+        harness.state().object_icons.waypoints,
+        ObjectIconStyle::DEFAULT.waypoints
+    );
 }
 
 /// One eframe update on a 1280x800 monitor. `Placed` adds the outer rect, and `Minimized`

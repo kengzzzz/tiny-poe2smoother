@@ -1,7 +1,9 @@
 use eframe::egui;
 use tiny_poe2smoother::app::{AppStatus, PatchState, repair_hint};
 use tiny_poe2smoother::install::{InstallLayout, display_path, is_game_running};
-use tiny_poe2smoother::patches::{MinimapStyle, PatchId, PatchOption, Rarity, all_profiles};
+use tiny_poe2smoother::patches::{
+    MinimapStyle, ObjectKind, PatchId, PatchOption, Rarity, all_profiles,
+};
 
 use super::editors;
 use super::icon;
@@ -468,6 +470,9 @@ fn draw_setting(app: &mut GuiApp, ui: &mut egui::Ui, group: usize, row: usize) {
     if setting.patch == PatchId::MonsterIcons {
         ui.add_space(6.0);
         ui.add_enabled_ui(on, |ui| draw_monster_icon_options(app, ui, setting));
+    } else if setting.patch == PatchId::ObjectIcons {
+        ui.add_space(6.0);
+        ui.add_enabled_ui(on, |ui| draw_object_icon_options(app, ui, setting));
     } else if setting.sub_options().next().is_some() {
         ui.add_space(6.0);
         ui.add_enabled_ui(on && !included, |ui| draw_sub_options(app, ui, setting));
@@ -542,11 +547,102 @@ fn draw_monster_icon_options(app: &mut GuiApp, ui: &mut egui::Ui, setting: &Sett
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
                     sub_option_checkbox(app, ui, setting, option);
-                    icon_picker::icon_button(ui, rarity, app.monster_icons.get_mut(rarity));
+                    icon_picker::icon_button(
+                        ui,
+                        monster_icon_label(rarity),
+                        app.monster_icons.get_mut(rarity),
+                    );
                 });
             }
         });
     });
+}
+
+const fn monster_icon_label(rarity: Rarity) -> &'static str {
+    match rarity {
+        Rarity::Normal => "Normal icon",
+        Rarity::Magic => "Magic icon",
+        Rarity::Rare => "Rare icon",
+        Rarity::Unique => "Unique icon",
+    }
+}
+
+const OBJECT_LINES: [&[ObjectKind]; 5] = [
+    &[
+        ObjectKind::Checkpoints,
+        ObjectKind::Waypoints,
+        ObjectKind::Exits,
+    ],
+    &[
+        ObjectKind::Essences,
+        ObjectKind::Strongboxes,
+        ObjectKind::Shrines,
+    ],
+    &[
+        ObjectKind::Breaches,
+        ObjectKind::Abyss,
+        ObjectKind::Expedition,
+    ],
+    &[ObjectKind::Delirium, ObjectKind::Ritual],
+    &[ObjectKind::Quest],
+];
+const OBJECT_CELL: f32 = 160.0;
+const ICON_BUTTON_WIDTH: f32 = 46.0;
+
+/// Objects sit in lines of related kinds, each checkbox with its icon button in a fixed cell
+/// so the buttons line up.
+fn draw_object_icon_options(app: &mut GuiApp, ui: &mut egui::Ui, setting: &Setting) {
+    widgets::indented(ui, |ui| {
+        ui.spacing_mut().item_spacing.y = 6.0;
+        for line in OBJECT_LINES {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 12.0;
+                ui.set_row_height(24.0);
+                for (index, &kind) in line.iter().enumerate() {
+                    let Some(option) = setting
+                        .sub_options()
+                        .find(|option| option.key == kind.key())
+                    else {
+                        continue;
+                    };
+                    // A nested row never wraps by itself, so a cell that can't fit starts the
+                    // next one.
+                    if index > 0 && ui.available_size_before_wrap().x < OBJECT_CELL {
+                        ui.end_row();
+                    }
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        let left = ui.cursor().min.x;
+                        sub_option_checkbox(app, ui, setting, option);
+                        let used = ui.cursor().min.x - left;
+                        ui.add_space((OBJECT_CELL - ICON_BUTTON_WIDTH - used).max(0.0));
+                        icon_picker::icon_button(
+                            ui,
+                            object_icon_label(kind),
+                            app.object_icons.get_mut(kind),
+                        );
+                    });
+                }
+            });
+        }
+    });
+}
+
+const fn object_icon_label(kind: ObjectKind) -> &'static str {
+    match kind {
+        ObjectKind::Checkpoints => "Checkpoints icon",
+        ObjectKind::Waypoints => "Waypoints icon",
+        ObjectKind::Exits => "Exits icon",
+        ObjectKind::Essences => "Essences icon",
+        ObjectKind::Strongboxes => "Strongboxes icon",
+        ObjectKind::Shrines => "Shrines icon",
+        ObjectKind::Breaches => "Breaches icon",
+        ObjectKind::Abyss => "Abyss icon",
+        ObjectKind::Expedition => "Expedition icon",
+        ObjectKind::Delirium => "Delirium icon",
+        ObjectKind::Ritual => "Ritual icon",
+        ObjectKind::Quest => "Quest objects icon",
+    }
 }
 
 fn sub_option_checkbox(

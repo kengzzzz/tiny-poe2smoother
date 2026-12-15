@@ -106,6 +106,10 @@ pub const GROUPS: &[Group] = &[
                 PatchId::MonsterIcons,
                 "minimap monster icons markers rare unique magic normal",
             ),
+            whole(
+                PatchId::ObjectIcons,
+                "minimap object icons markers checkpoints waypoints exits essences strongboxes shrines breaches abyss expedition delirium ritual quest",
+            ),
             whole(PatchId::AtlasFog, "atlas fog of war"),
         ],
     },

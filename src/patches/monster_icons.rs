@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use std::fmt::Write as _;
 
 /// Spawned only on this client, so the server never has to know it carries a `MinimapIcon`.
-const MARKER: &str =
+pub(super) const MARKER: &str =
     "Metadata/Terrain/Gallows/Leagues/Incursion/Objects/MinimapIcons/IncursionRoomMinimapIcon";
 const GUARD: &str = "tps_icon";
 
@@ -40,18 +40,6 @@ impl Rarity {
             Self::Magic => 1,
             Self::Rare => 2,
             Self::Unique => 3,
-        }
-    }
-
-    pub const fn has_game_icon(self) -> bool {
-        self.game_icon().is_some()
-    }
-
-    const fn game_icon(self) -> Option<&'static str> {
-        match self {
-            Self::Rare => Some("RareMonsterAlive"),
-            Self::Unique => Some("UniqueMonsterAlive"),
-            Self::Normal | Self::Magic => None,
         }
     }
 }
@@ -180,33 +168,23 @@ impl IconShape {
     }
 }
 
+/// A loot filter icon. A marker can't use the game's own icons, such as `RareMonsterAlive`
+/// or `RitualRune`, because the game only draws those right next to the player.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
-pub struct MonsterIcon {
-    /// Use the game's own icon. Only rare and unique monsters have one.
-    pub game: bool,
+pub struct MarkerIcon {
     pub size: IconSize,
     pub color: IconColor,
     pub shape: IconShape,
 }
 
-impl MonsterIcon {
-    const fn new(size: IconSize, color: IconColor, shape: IconShape) -> Self {
-        Self {
-            game: false,
-            size,
-            color,
-            shape,
-        }
+impl MarkerIcon {
+    pub(super) const fn new(size: IconSize, color: IconColor, shape: IconShape) -> Self {
+        Self { size, color, shape }
     }
 
-    /// The `MinimapIcons` row id the marker shows.
-    fn id(self, rarity: Rarity) -> String {
-        if self.game
-            && let Some(id) = rarity.game_icon()
-        {
-            return id.to_string();
-        }
+    /// The loot filter row for the chosen size, color and shape.
+    pub(super) fn id(self) -> String {
         format!(
             "LootFilter{}{}{}",
             self.size.name(),
@@ -216,7 +194,7 @@ impl MonsterIcon {
     }
 }
 
-impl Default for MonsterIcon {
+impl Default for MarkerIcon {
     fn default() -> Self {
         Self::new(IconSize::Small, IconColor::White, IconShape::Circle)
     }
@@ -225,21 +203,21 @@ impl Default for MonsterIcon {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct MonsterIconStyle {
-    pub normal: MonsterIcon,
-    pub magic: MonsterIcon,
-    pub rare: MonsterIcon,
-    pub unique: MonsterIcon,
+    pub normal: MarkerIcon,
+    pub magic: MarkerIcon,
+    pub rare: MarkerIcon,
+    pub unique: MarkerIcon,
 }
 
 impl MonsterIconStyle {
     pub const DEFAULT: Self = Self {
-        normal: MonsterIcon::new(IconSize::Small, IconColor::White, IconShape::Circle),
-        magic: MonsterIcon::new(IconSize::Small, IconColor::Blue, IconShape::Circle),
-        rare: MonsterIcon::new(IconSize::Large, IconColor::Yellow, IconShape::Star),
-        unique: MonsterIcon::new(IconSize::Large, IconColor::Red, IconShape::Star),
+        normal: MarkerIcon::new(IconSize::Small, IconColor::White, IconShape::Circle),
+        magic: MarkerIcon::new(IconSize::Small, IconColor::Blue, IconShape::Circle),
+        rare: MarkerIcon::new(IconSize::Large, IconColor::Yellow, IconShape::Star),
+        unique: MarkerIcon::new(IconSize::Large, IconColor::Red, IconShape::Star),
     };
 
-    pub const fn get(&self, rarity: Rarity) -> &MonsterIcon {
+    pub const fn get(&self, rarity: Rarity) -> &MarkerIcon {
         match rarity {
             Rarity::Normal => &self.normal,
             Rarity::Magic => &self.magic,
@@ -248,7 +226,7 @@ impl MonsterIconStyle {
         }
     }
 
-    pub const fn get_mut(&mut self, rarity: Rarity) -> &mut MonsterIcon {
+    pub const fn get_mut(&mut self, rarity: Rarity) -> &mut MarkerIcon {
         match rarity {
             Rarity::Normal => &mut self.normal,
             Rarity::Magic => &mut self.magic,
@@ -297,7 +275,7 @@ fn rarity_check(style: &MonsterIconStyle, enabled: impl Fn(Rarity) -> bool) -> S
     let show = |rarity: Rarity| {
         format!(
             "Call( tps_icon_spawn ); this.tps_icon.SetMinimapIcon( {} ); this.tps_icon.ShowMinimapIcon();",
-            style.get(rarity).id(rarity)
+            style.get(rarity).id()
         )
     };
     let checks = [Rarity::Unique, Rarity::Rare, Rarity::Magic];
@@ -432,28 +410,16 @@ mod tests {
     }
 
     #[test]
-    fn icon_ids_name_loot_filter_rows_and_game_rows() {
+    fn icon_ids_name_loot_filter_rows() {
         let style = MonsterIconStyle::DEFAULT;
-        assert_eq!(style.rare.id(Rarity::Rare), "LootFilterLargeYellowStar");
-        assert_eq!(style.magic.id(Rarity::Magic), "LootFilterSmallBlueCircle");
-        let house = MonsterIcon::new(
+        assert_eq!(style.rare.id(), "LootFilterLargeYellowStar");
+        assert_eq!(style.magic.id(), "LootFilterSmallBlueCircle");
+        let house = MarkerIcon::new(
             IconSize::Medium,
             IconColor::Grey,
             IconShape::UpsideDownHouse,
         );
-        assert_eq!(
-            house.id(Rarity::Normal),
-            "LootFilterMediumGreyUpsideDownHouse"
-        );
-
-        let game = MonsterIcon {
-            game: true,
-            ..style.unique
-        };
-        assert_eq!(game.id(Rarity::Unique), "UniqueMonsterAlive");
-        assert_eq!(game.id(Rarity::Rare), "RareMonsterAlive");
-        // Normal and magic monsters have no game icon to fall back on.
-        assert_eq!(game.id(Rarity::Normal), "LootFilterLargeRedStar");
+        assert_eq!(house.id(), "LootFilterMediumGreyUpsideDownHouse");
     }
 
     #[test]
@@ -503,14 +469,6 @@ mod tests {
         assert!(
             text.contains("IfStat( monster_minimap_icon, 1, { this.tps_icon_skip = 1; }, {} );")
         );
-    }
-
-    #[test]
-    fn game_icon_choice_writes_the_game_row() {
-        let mut style = MonsterIconStyle::DEFAULT;
-        style.unique.game = true;
-        let text = patched(&[Rarity::Unique], &style);
-        assert!(text.contains("SetMinimapIcon( UniqueMonsterAlive )"));
     }
 
     #[test]
