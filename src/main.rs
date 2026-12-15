@@ -20,7 +20,7 @@ use tiny_poe2smoother::install::display_path;
 use tiny_poe2smoother::patches::{
     ColorModEntry, EffectLevel, EffectSkillCatalogEntry, EffectSkillOverride, MinimapStyle,
     MonsterEffectCatalogEntry, MonsterEffectOverride, MonsterIconStyle, MtxCatalogEntry,
-    OtherEffectCatalogEntry, PatchId, PatchOptions, PatchParams, ProfileInfo,
+    ObjectIconStyle, OtherEffectCatalogEntry, PatchId, PatchOptions, PatchParams, ProfileInfo,
     SAVED_SETTINGS_VERSION, all_patches, all_profiles, default_color_mods, display_stat_text,
     merge_with_defaults, parse_saved_patches, patch_info,
 };
@@ -32,7 +32,6 @@ const DEFAULT_INNER_SIZE: [f32; 2] = [980.0, 680.0];
 const MIN_INNER_SIZE: [f32; 2] = [840.0, 620.0];
 /// Taskbar, title bar, and cascade offset.
 const SCREEN_MARGIN: f32 = 110.0;
-/// Taskbar height plus a small gap.
 const TASKBAR_ROOM: f32 = 56.0;
 
 fn main() -> eframe::Result {
@@ -88,6 +87,7 @@ struct GuiApp {
     zoom: f64,
     minimap: MinimapStyle,
     monster_icons: MonsterIconStyle,
+    object_icons: ObjectIconStyle,
     active_group: usize,
     settings_search: String,
     editing_folder: bool,
@@ -176,8 +176,7 @@ struct EffectFolderRow {
     hover: Arc<egui::RichText>,
 }
 
-/// One row owns every variant sharing a display name. Unnamed rows hide behind
-/// "Show unnamed entities".
+/// One row owns every variant sharing a display name. Unnamed rows hide behind "Show unnamed".
 struct MonsterCatalogRow {
     monster_keys: Vec<String>,
     display: String,
@@ -227,6 +226,8 @@ struct GuiPrefs {
     minimap: MinimapStyle,
     #[serde(default)]
     monster_icons: MonsterIconStyle,
+    #[serde(default)]
+    object_icons: ObjectIconStyle,
     /// Read only, to open the matching group after an upgrade.
     #[serde(default, skip_serializing)]
     active_category: usize,
@@ -264,6 +265,7 @@ impl Default for GuiApp {
             zoom: 2.4,
             minimap: MinimapStyle::DEFAULT,
             monster_icons: MonsterIconStyle::DEFAULT,
+            object_icons: ObjectIconStyle::DEFAULT,
             active_group: 0,
             settings_search: String::new(),
             editing_folder: false,
@@ -467,6 +469,7 @@ impl GuiApp {
             zoom: prefs.zoom.clamp(1.2, 2.4),
             minimap: prefs.minimap.clamped(),
             monster_icons: prefs.monster_icons,
+            object_icons: prefs.object_icons,
             active_group: gui::settings::group_index(&prefs.active_group)
                 .unwrap_or_else(|| gui::settings::group_for_old_category(prefs.active_category)),
             color_mods,
@@ -495,6 +498,7 @@ impl GuiApp {
             zoom: self.zoom,
             minimap: self.minimap,
             monster_icons: self.monster_icons,
+            object_icons: self.object_icons,
             active_category: 0,
             active_group: gui::settings::GROUPS
                 .get(self.active_group)
@@ -644,6 +648,7 @@ impl GuiApp {
                 zoom: self.zoom,
                 minimap: self.minimap,
                 monster_icons: self.monster_icons,
+                object_icons: self.object_icons,
                 options: self.options.clone(),
                 color_mods: self.color_mods.clone(),
                 effect_skills: self.effect_skill_overrides(),
@@ -1593,7 +1598,6 @@ impl GuiApp {
             .count()
     }
 
-    /// Hidden rows that still keep originals. The tab flags them with a hint.
     fn overridden_unnamed_monster_row_count(&self) -> usize {
         self.monster_catalog
             .as_deref()
@@ -1832,7 +1836,7 @@ fn mtx_catalog_rows(entries: &[MtxCatalogEntry]) -> Vec<MtxRow> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tiny_poe2smoother::patches::{IconColor, IconShape, IconSize, MonsterIcon, patch_options};
+    use tiny_poe2smoother::patches::{IconColor, IconShape, IconSize, MarkerIcon, patch_options};
 
     fn patched_status(game_dir: PathBuf) -> AppStatus {
         AppStatus {
@@ -2049,7 +2053,6 @@ mod tests {
         assert!(app.options.enabled(PatchId::Atmosphere, "fog"));
         assert!(!app.options.enabled(PatchId::Atmosphere, "rain"));
         assert_eq!(app.zoom, 2.4);
-        // No saved color config -> defaults, all enabled.
         assert_eq!(app.color_mods, default_color_mods());
     }
 
@@ -2152,18 +2155,19 @@ mod tests {
         let mut app = GuiApp::default();
         app.options.set(PatchId::Light, "player_light", false);
         app.minimap.reveal = 0.5;
-        app.monster_icons.magic = MonsterIcon {
-            game: false,
+        app.monster_icons.magic = MarkerIcon {
             size: IconSize::Medium,
             color: IconColor::Cyan,
             shape: IconShape::Moon,
         };
-        app.monster_icons.rare.game = true;
+        app.object_icons.essences.size = IconSize::Large;
+        app.object_icons.exits.shape = IconShape::Kite;
         app.active_group = 3;
         let restored = GuiApp::from_prefs(app.prefs());
         assert_eq!(restored.options, app.options);
         assert_eq!(restored.minimap, app.minimap);
         assert_eq!(restored.monster_icons, app.monster_icons);
+        assert_eq!(restored.object_icons, app.object_icons);
         assert_eq!(restored.active_group, 3);
         assert_eq!(restored.selected_patches, app.selected_patches);
     }
@@ -2241,6 +2245,7 @@ mod tests {
         assert_eq!(request.params.options, app.options);
         assert_eq!(request.params.minimap, app.minimap);
         assert_eq!(request.params.monster_icons, app.monster_icons);
+        assert_eq!(request.params.object_icons, app.object_icons);
     }
 
     #[test]
@@ -2296,10 +2301,8 @@ mod tests {
             app.effect_overrides.get("fireball"),
             Some(&EffectLevel::Full)
         );
-        // Explicit Reduced entries are meaningless and dropped on load.
         assert!(!app.effect_overrides.contains_key("arc_02"));
 
-        // Saved back folder-sorted, non-default only.
         assert_eq!(
             app.prefs().effect_skills,
             vec![EffectSkillOverride {
@@ -2374,6 +2377,38 @@ mod tests {
             mtx_catalog: mtx_catalog_rows(&entries),
             ..GuiApp::default()
         }
+    }
+
+    #[test]
+    fn prefs_with_the_removed_game_icon_choice_still_load() {
+        let mut prefs = GuiPrefs {
+            selected_patches: vec!["monster-icons".to_string(), "object-icons".to_string()],
+            ..GuiPrefs::default()
+        };
+        prefs.monster_icons.rare = MarkerIcon {
+            size: IconSize::Small,
+            color: IconColor::Cyan,
+            shape: IconShape::Moon,
+        };
+        prefs.object_icons.ritual = MarkerIcon {
+            size: IconSize::Medium,
+            color: IconColor::Green,
+            shape: IconShape::Kite,
+        };
+        let mut storage = TestStorage::default();
+        eframe::set_value(&mut storage, PREFS_KEY, &prefs);
+        let saved = storage.values.get_mut(PREFS_KEY).unwrap();
+        for look in ["rare:(size:Small", "ritual:(size:Medium"] {
+            assert!(saved.contains(look), "{look}");
+            let (name, rest) = look.split_once(":(").unwrap();
+            *saved = saved.replace(look, &format!("{name}:(game:true,{rest}"));
+        }
+        assert_eq!(saved.matches("game:true").count(), 2);
+
+        let loaded = eframe::get_value::<GuiPrefs>(&storage, PREFS_KEY).unwrap();
+        let request = GuiApp::from_prefs(loaded).patch_request().unwrap();
+        assert_eq!(request.params.monster_icons, prefs.monster_icons);
+        assert_eq!(request.params.object_icons, prefs.object_icons);
     }
 
     #[test]
@@ -2622,13 +2657,11 @@ mod tests {
         });
 
         assert_eq!(app.monster_overrides.get(mother), Some(&EffectLevel::Full));
-        // Explicit Reduced entries are meaningless and dropped on load.
         assert!(
             !app.monster_overrides
                 .contains_key("metadata/monsters/boghulk/boghulk")
         );
 
-        // Saved back key-sorted, non-default only.
         assert_eq!(
             app.prefs().monster_effects,
             vec![MonsterEffectOverride {
@@ -2758,12 +2791,10 @@ mod tests {
             EffectLevel::Full,
         );
 
-        // Same dir: nothing is discarded.
         app.invalidate_monster_catalog_if_stale(Some(Path::new("/install/A")));
         assert!(app.monster_catalog.is_some());
         assert_eq!(app.monsters_filter_rows, vec![0]);
 
-        // Different dir: catalog + filter cache reset, overrides untouched.
         app.invalidate_monster_catalog_if_stale(Some(Path::new("/install/B")));
         assert!(app.monster_catalog.is_none());
         assert!(app.monster_catalog_task.is_none());
@@ -2836,7 +2867,6 @@ mod tests {
         app.refresh_monsters_filter();
         assert_eq!(app.monsters_filter_rows, vec![1]);
 
-        // Toggling unnamed rows invalidates the populated filter cache.
         app.show_unnamed_monsters = true;
         app.refresh_monsters_filter();
         assert_eq!(app.monsters_filter_rows, vec![1, 2]);
@@ -2932,16 +2962,15 @@ mod tests {
         app.monster_overrides
             .insert(wolf.to_string(), EffectLevel::Full);
 
-        // The hidden override surfaces through the hint count.
         app.refresh_monsters_filter();
         assert_eq!(app.monsters_filter_rows, vec![0]);
         assert_eq!(app.overridden_unnamed_monster_row_count(), 1);
 
-        // "Check all" with unnamed rows hidden only touches visible rows.
+        // "Reduce shown" with unnamed rows hidden only touches visible rows.
         app.apply_monster_level_to_filtered_rows(EffectLevel::Reduced);
         assert_eq!(app.monster_overrides.get(wolf), Some(&EffectLevel::Full));
 
-        // "Uncheck all" likewise only reaches the visible named row.
+        // "Keep shown" likewise only reaches the visible named row.
         app.apply_monster_level_to_filtered_rows(EffectLevel::Full);
         assert_eq!(app.monster_overrides.get(hulk), Some(&EffectLevel::Full));
 
@@ -3036,7 +3065,6 @@ mod tests {
             entry("Bog Hulk", "boghulk", "metadata/monsters/boghulk/boghulk"),
         ]);
 
-        // Duplicate display names get the family suffix, unique ones don't.
         assert_eq!(rows[0].display, "Daemon (daemon)");
         assert_eq!(rows[1].display, "Daemon (leaguedelirium)");
         assert_eq!(rows[2].display, "Bog Hulk");
@@ -3095,13 +3123,11 @@ mod tests {
         app.effect_overrides
             .insert("fireball".to_string(), EffectLevel::Full);
 
-        // Same dir: nothing is discarded.
         app.invalidate_effect_catalog_if_stale(Some(Path::new("/install/A")));
         assert!(app.effect_catalog.is_some());
         assert!(app.effects_filter_key.is_some());
         assert_eq!(app.effects_filter_rows, vec![0]);
 
-        // Different dir: catalog + filter cache reset, overrides untouched.
         app.invalidate_effect_catalog_if_stale(Some(Path::new("/install/B")));
         assert!(app.effect_catalog.is_none());
         assert!(app.effect_catalog_task.is_none());
@@ -3197,7 +3223,6 @@ mod tests {
             .insert("lightning_herald".to_string(), EffectLevel::Full);
         app.effect_overrides
             .insert("herald_of_thunder".to_string(), EffectLevel::Full);
-        // No catalog and an empty catalog count the same way: per folder.
         assert_eq!(app.kept_original_effect_skill_count(), 2);
         app.effect_catalog = Some(Vec::new());
         assert_eq!(app.kept_original_effect_skill_count(), 2);
@@ -3791,7 +3816,6 @@ mod tests {
         assert!(app.others_filter_key.is_some());
         assert_eq!(app.others_filter_rows, vec![0]);
 
-        // Different dir resets catalog + cache, keeping overrides.
         app.invalidate_other_effect_catalog_if_stale(Some(Path::new("/install/B")));
         assert!(app.other_catalog.is_none());
         assert!(app.other_catalog_task.is_none());
@@ -3839,7 +3863,6 @@ mod tests {
         assert_eq!(app.color_filter_rows.len(), 1);
         assert!(matches!(app.color_filter_rows[0], ColorRowRef::Catalog(0)));
 
-        // Configured entries match on their display text too, not just id.
         app.color_mods = default_color_mods();
         app.stat_catalog.as_mut().unwrap().push(catalog_row(
             "map_monsters_damage_+%",
@@ -3870,7 +3893,6 @@ mod tests {
         assert_eq!(app.color_filter_rows.len(), 1);
         assert!(matches!(app.color_filter_rows[0], ColorRowRef::Catalog(_)));
 
-        // Empty query shows everything.
         app.color_search.clear();
         app.refresh_color_filter();
         let catalog_len = app.stat_catalog.as_ref().unwrap().len();

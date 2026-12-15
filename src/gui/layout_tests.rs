@@ -10,8 +10,8 @@ use egui_kittest::kittest::{Queryable, by};
 use tiny_poe2smoother::app::{AppStatus, PatchState};
 use tiny_poe2smoother::install::InstallLayout;
 use tiny_poe2smoother::patches::{
-    EffectLevel, EffectSkillCatalogEntry, IconColor, IconShape, MinimapStyle, MtxCatalogEntry,
-    PatchId, all_patches,
+    EffectLevel, EffectSkillCatalogEntry, IconColor, IconShape, IconSize, MarkerIcon, MinimapStyle,
+    MtxCatalogEntry, ObjectIconStyle, ObjectKind, PatchId, all_patches,
 };
 
 use super::settings::GROUPS;
@@ -253,7 +253,7 @@ fn apply_confirm_shrinks_after_a_long_title_list() {
         app.confirm_apply = true;
     };
     let gap = |harness: &Harness<'_, GuiApp>| {
-        rect(harness, "Cancel").top() - rect(harness, "Apply patches?").top()
+        rect(harness, "Cancel").top() - rect(harness, "The game files are backed up first.").top()
     };
     let mut fresh = app();
     short(&mut fresh);
@@ -277,6 +277,56 @@ fn apply_confirm_shrinks_after_a_long_title_list() {
         "{} against {fresh_gap}",
         gap(&harness)
     );
+}
+
+#[test]
+fn apply_confirm_lists_a_group_on_hover() {
+    let mut harness = harness(
+        GuiApp {
+            selected_patches: [PatchId::Camera, PatchId::Minimap, PatchId::Atmosphere]
+                .into_iter()
+                .collect(),
+            confirm_apply: true,
+            ..app()
+        },
+        DEFAULT,
+    );
+    harness.get_by_label("Apply 3 settings?");
+    assert!(harness.query_by_label("Zoom out farther").is_none());
+    let row = harness.get(by().label_contains("Map and camera, 2: Zoom out farther"));
+    row.hover();
+    harness.run_steps(40);
+    harness.get_by_label("Zoom out farther");
+    harness.get_by_label("Reveal the minimap");
+}
+
+#[test]
+fn apply_confirm_rows_show_every_group_to_keyboard_and_screen_readers() {
+    let mut harness = harness(
+        GuiApp {
+            selected_patches: all_patches().iter().map(|patch| patch.id).collect(),
+            confirm_apply: true,
+            ..app()
+        },
+        MIN,
+    );
+    harness.get_by_label("Apply 19 settings?");
+    for (title, count, first) in [
+        ("See clearly", 4, "Remove fog and weather"),
+        ("Fewer effects", 2, "Reduce skill and monster effects"),
+        ("More FPS", 4, "Remove shadows"),
+        ("Map and camera", 5, "Zoom out farther"),
+        ("Items and UI", 3, "Color mod text"),
+        ("Sound", 1, "Mute all effect sounds"),
+    ] {
+        harness.get(by().label_contains(&format!("{title}, {count}: {first}")));
+    }
+    harness
+        .get(by().label_contains("Map and camera, 5: Zoom out farther, Reveal the minimap"))
+        .focus();
+    harness.run_steps(4);
+    harness.get_by_label("Mark objects on the minimap");
+    harness.get_by_label("Remove Atlas fog");
 }
 
 #[test]
@@ -529,7 +579,7 @@ fn monster_icon_picker_edits_the_style_and_fits_the_window() {
     let mut harness = harness(monster_icons_open(), MIN);
     harness.get_by_label("Rare icon").click();
     harness.run_steps(4);
-    for label in ["Game icon", "Large", "Purple", "Upside-down house"] {
+    for label in ["Large", "Purple", "Upside-down house"] {
         let rect = rect(&harness, label);
         assert!(inside(rect, MIN), "{label} at {rect:?}");
     }
@@ -546,22 +596,52 @@ fn monster_icon_picker_edits_the_style_and_fits_the_window() {
 }
 
 #[test]
-fn only_rare_and_unique_offer_the_game_icon() {
-    for (button, game) in [
-        ("Normal icon", false),
-        ("Magic icon", false),
-        ("Rare icon", true),
-        ("Unique icon", true),
+fn icon_size_is_one_control_as_wide_as_the_shape_grid() {
+    let mut harness = harness(monster_icons_open(), DEFAULT);
+    harness.get_by_label("Rare icon").click();
+    harness.run_steps(4);
+    let (small, medium, large) = (
+        rect(&harness, "Small"),
+        rect(&harness, "Medium"),
+        rect(&harness, "Large"),
+    );
+    let (circle, triangle) = (rect(&harness, "Circle"), rect(&harness, "Triangle"));
+    assert!(
+        (small.left() - circle.left()).abs() < 0.5,
+        "{small:?} {circle:?}"
+    );
+    assert!(
+        (large.right() - triangle.right()).abs() < 0.5,
+        "{large:?} {triangle:?}"
+    );
+    assert!(
+        (small.right() - medium.left()).abs() < 0.5 && (medium.right() - large.left()).abs() < 0.5
+    );
+    assert!((small.width() - large.width()).abs() < 0.5);
+
+    harness.get_by_label("Small").click();
+    harness.run_steps(2);
+    assert_eq!(harness.state().monster_icons.rare.size, IconSize::Small);
+    assert!(
+        harness.query_by_label("Kite").is_some(),
+        "picker stays open"
+    );
+}
+
+/// The game only draws its own monster and object icons right next to the player.
+#[test]
+fn no_picker_offers_the_game_icon() {
+    for (state, button) in [
+        (monster_icons_open(), "Rare icon"),
+        (monster_icons_open(), "Unique icon"),
+        (object_icons_open(), "Ritual icon"),
+        (object_icons_open(), "Checkpoints icon"),
     ] {
-        let mut harness = harness(monster_icons_open(), DEFAULT);
+        let mut harness = harness(state, DEFAULT);
         harness.get_by_label(button).click();
         harness.run_steps(4);
         assert!(harness.query_by_label("Kite").is_some(), "{button}");
-        assert_eq!(
-            harness.query_by_label("Game icon").is_some(),
-            game,
-            "{button}"
-        );
+        assert!(harness.query_by_label("Game icon").is_none(), "{button}");
     }
 }
 
@@ -577,6 +657,116 @@ fn monster_icon_picker_closes_when_the_patch_turns_off() {
         .remove(&PatchId::MonsterIcons);
     harness.run_steps(4);
     assert!(harness.query_by_label("Kite").is_none());
+}
+
+fn object_icons_open() -> GuiApp {
+    let mut app = monster_icons_open();
+    app.selected_patches.insert(PatchId::ObjectIcons);
+    app
+}
+
+#[test]
+fn each_object_icon_button_edits_only_its_own_kind() {
+    for (kind, button) in [
+        (ObjectKind::Checkpoints, "Checkpoints icon"),
+        (ObjectKind::Waypoints, "Waypoints icon"),
+        (ObjectKind::Exits, "Exits icon"),
+        (ObjectKind::Essences, "Essences icon"),
+        (ObjectKind::Strongboxes, "Strongboxes icon"),
+        (ObjectKind::Shrines, "Shrines icon"),
+        (ObjectKind::Breaches, "Breaches icon"),
+        (ObjectKind::Abyss, "Abyss icon"),
+        (ObjectKind::Expedition, "Expedition icon"),
+        (ObjectKind::Delirium, "Delirium icon"),
+        (ObjectKind::Ritual, "Ritual icon"),
+        (ObjectKind::Quest, "Quest objects icon"),
+    ] {
+        let mut harness = harness(object_icons_open(), DEFAULT);
+        harness.get_by_label(button).click();
+        harness.run_steps(4);
+        let shape = if ObjectIconStyle::DEFAULT.get(kind).shape == IconShape::Moon {
+            IconShape::Kite
+        } else {
+            IconShape::Moon
+        };
+        harness.get_by_label(shape.name()).click();
+        harness.run_steps(2);
+        let style = harness.state().object_icons;
+        for other in ObjectKind::ALL {
+            let expected = if other == kind {
+                MarkerIcon {
+                    shape,
+                    ..*ObjectIconStyle::DEFAULT.get(other)
+                }
+            } else {
+                *ObjectIconStyle::DEFAULT.get(other)
+            };
+            assert_eq!(*style.get(other), expected, "{button} changed {other:?}");
+        }
+    }
+}
+
+#[test]
+fn object_icon_picker_closes_when_the_patch_turns_off() {
+    let mut harness = harness(object_icons_open(), DEFAULT);
+    harness.get_by_label("Ritual icon").click();
+    harness.run_steps(4);
+    assert!(harness.query_by_label("Kite").is_some());
+    harness
+        .state_mut()
+        .selected_patches
+        .remove(&PatchId::ObjectIcons);
+    harness.run_steps(4);
+    assert!(harness.query_by_label("Kite").is_none());
+}
+
+#[test]
+fn object_icon_buttons_line_up_and_fit_the_window() {
+    for size in [MIN, DEFAULT] {
+        let harness = harness(object_icons_open(), size);
+        let lefts: Vec<f32> = [
+            "Checkpoints icon",
+            "Essences icon",
+            "Breaches icon",
+            "Delirium icon",
+            "Quest objects icon",
+        ]
+        .into_iter()
+        .map(|label| rect(&harness, label).left())
+        .collect();
+        assert!(
+            lefts.iter().all(|left| (left - lefts[0]).abs() < 0.5),
+            "{size:?} {lefts:?}"
+        );
+        for label in [
+            "Exits icon",
+            "Shrines icon",
+            "Expedition icon",
+            "Ritual icon",
+        ] {
+            let rect = rect(&harness, label);
+            assert!(rect.right() <= size[0], "{label} at {rect:?} in {size:?}");
+        }
+    }
+}
+
+#[test]
+fn object_icon_picker_edits_the_style_and_fits_the_window() {
+    let mut harness = harness(object_icons_open(), MIN);
+    harness.get_by_label("Essences icon").click();
+    harness.run_steps(4);
+    for label in ["Large", "Purple", "Upside-down house"] {
+        let rect = rect(&harness, label);
+        assert!(inside(rect, MIN), "{label} at {rect:?}");
+    }
+    harness.get_by_label("Kite").click();
+    harness.run_steps(2);
+    let essences = harness.state().object_icons.essences;
+    assert_eq!(essences.shape, IconShape::Kite);
+    assert_eq!(
+        harness.state().object_icons.waypoints,
+        ObjectIconStyle::DEFAULT.waypoints
+    );
 }
 
 /// One eframe update on a 1280x800 monitor. `Placed` adds the outer rect, and `Minimized`

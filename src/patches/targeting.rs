@@ -65,7 +65,7 @@ pub(super) fn exact_patch_targets(patch: PatchId) -> &'static [&'static str] {
         PatchId::AtlasFog => &["metadata/materials/environment/worldmap/worldmap_fogofwar.fxgraph"],
         PatchId::PostProcess => &["shaders/postprocessuber.hlsl"],
         PatchId::CompactModLines => &[CLIENT_STRINGS_PATH],
-        PatchId::MonsterHpBar | PatchId::MonsterIcons => &["metadata/monsters/monster.ot"],
+        PatchId::MonsterHpBar => &["metadata/monsters/monster.ot"],
         PatchId::BlackScreen => &[
             "shaders/postprocessuber.hlsl",
             "shaders/bloomcutoff.hlsl",
@@ -94,7 +94,6 @@ pub(super) fn patch_targets_path(patch: PatchId, path: &str) -> bool {
         | PatchId::PostProcess
         | PatchId::CompactModLines
         | PatchId::MonsterHpBar
-        | PatchId::MonsterIcons
         | PatchId::BlackScreen => exact_patch_targets(patch)
             .iter()
             .any(|target| eq_path_ci(path, target)),
@@ -127,6 +126,7 @@ pub(super) fn patch_targets_path(patch: PatchId, path: &str) -> bool {
             starts_with_path_ci(path, "metadata/effects/microtransactions")
                 && is_metadata_effect_ext(path)
         }
+        PatchId::MonsterIcons | PatchId::ObjectIcons => is_template(path),
     }
 }
 
@@ -184,15 +184,19 @@ pub(super) fn patch_applies_path(patch: PatchId, path: &str) -> bool {
             starts_with_path_ci(path, "metadata/effects/microtransactions")
                 && is_metadata_effect_ext(path)
         }
-        PatchId::MonsterHpBar | PatchId::MonsterIcons => {
-            eq_path_ci(path, "metadata/monsters/monster.ot")
-        }
+        PatchId::MonsterHpBar => eq_path_ci(path, "metadata/monsters/monster.ot"),
+        PatchId::MonsterIcons | PatchId::ObjectIcons => is_template(path),
         PatchId::PostProcess | PatchId::CompactModLines | PatchId::BlackScreen => {
             exact_patch_targets(patch)
                 .iter()
                 .any(|target| eq_path_ci(path, target))
         }
     }
+}
+
+/// Object icons pick their templates when planning, so this only bounds them.
+pub(super) fn is_template(path: &str) -> bool {
+    starts_with_path_ci(path, "metadata/") && ends_with_path_ci(path, ".ot")
 }
 
 fn is_stat_description_target(path: &str) -> bool {
@@ -363,7 +367,6 @@ mod tests {
         .unwrap();
         let filter = Some(&filter);
 
-        // Full folders drop out entirely.
         assert!(!effects_targets_path(
             "metadata/effects/spells/cold_herald_of_ice/ao/ice_explosion.ao",
             filter
@@ -376,7 +379,6 @@ mod tests {
             "metadata/effects/spells/arc_02/fx/beam.trl",
             filter
         ));
-        // Unlisted folders keep the .ao/.aoc-only rule.
         assert!(effects_targets_path(
             "metadata/effects/spells/fireball/fireball.ao",
             filter

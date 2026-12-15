@@ -1,7 +1,9 @@
 use eframe::egui;
 use tiny_poe2smoother::app::{AppStatus, PatchState, repair_hint};
 use tiny_poe2smoother::install::{InstallLayout, display_path, is_game_running};
-use tiny_poe2smoother::patches::{MinimapStyle, PatchId, PatchOption, Rarity, all_profiles};
+use tiny_poe2smoother::patches::{
+    MinimapStyle, ObjectKind, PatchId, PatchOption, Rarity, all_profiles,
+};
 
 use super::editors;
 use super::icon;
@@ -468,6 +470,9 @@ fn draw_setting(app: &mut GuiApp, ui: &mut egui::Ui, group: usize, row: usize) {
     if setting.patch == PatchId::MonsterIcons {
         ui.add_space(6.0);
         ui.add_enabled_ui(on, |ui| draw_monster_icon_options(app, ui, setting));
+    } else if setting.patch == PatchId::ObjectIcons {
+        ui.add_space(6.0);
+        ui.add_enabled_ui(on, |ui| draw_object_icon_options(app, ui, setting));
     } else if setting.sub_options().next().is_some() {
         ui.add_space(6.0);
         ui.add_enabled_ui(on && !included, |ui| draw_sub_options(app, ui, setting));
@@ -542,11 +547,102 @@ fn draw_monster_icon_options(app: &mut GuiApp, ui: &mut egui::Ui, setting: &Sett
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
                     sub_option_checkbox(app, ui, setting, option);
-                    icon_picker::icon_button(ui, rarity, app.monster_icons.get_mut(rarity));
+                    icon_picker::icon_button(
+                        ui,
+                        monster_icon_label(rarity),
+                        app.monster_icons.get_mut(rarity),
+                    );
                 });
             }
         });
     });
+}
+
+const fn monster_icon_label(rarity: Rarity) -> &'static str {
+    match rarity {
+        Rarity::Normal => "Normal icon",
+        Rarity::Magic => "Magic icon",
+        Rarity::Rare => "Rare icon",
+        Rarity::Unique => "Unique icon",
+    }
+}
+
+const OBJECT_LINES: [&[ObjectKind]; 5] = [
+    &[
+        ObjectKind::Checkpoints,
+        ObjectKind::Waypoints,
+        ObjectKind::Exits,
+    ],
+    &[
+        ObjectKind::Essences,
+        ObjectKind::Strongboxes,
+        ObjectKind::Shrines,
+    ],
+    &[
+        ObjectKind::Breaches,
+        ObjectKind::Abyss,
+        ObjectKind::Expedition,
+    ],
+    &[ObjectKind::Delirium, ObjectKind::Ritual],
+    &[ObjectKind::Quest],
+];
+const OBJECT_CELL: f32 = 160.0;
+const ICON_BUTTON_WIDTH: f32 = 46.0;
+
+/// Objects sit in lines of related kinds, each checkbox with its icon button in a fixed cell
+/// so the buttons line up.
+fn draw_object_icon_options(app: &mut GuiApp, ui: &mut egui::Ui, setting: &Setting) {
+    widgets::indented(ui, |ui| {
+        ui.spacing_mut().item_spacing.y = 6.0;
+        for line in OBJECT_LINES {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 12.0;
+                ui.set_row_height(24.0);
+                for (index, &kind) in line.iter().enumerate() {
+                    let Some(option) = setting
+                        .sub_options()
+                        .find(|option| option.key == kind.key())
+                    else {
+                        continue;
+                    };
+                    // A nested row never wraps by itself, so a cell that can't fit starts the
+                    // next one.
+                    if index > 0 && ui.available_size_before_wrap().x < OBJECT_CELL {
+                        ui.end_row();
+                    }
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        let left = ui.cursor().min.x;
+                        sub_option_checkbox(app, ui, setting, option);
+                        let used = ui.cursor().min.x - left;
+                        ui.add_space((OBJECT_CELL - ICON_BUTTON_WIDTH - used).max(0.0));
+                        icon_picker::icon_button(
+                            ui,
+                            object_icon_label(kind),
+                            app.object_icons.get_mut(kind),
+                        );
+                    });
+                }
+            });
+        }
+    });
+}
+
+const fn object_icon_label(kind: ObjectKind) -> &'static str {
+    match kind {
+        ObjectKind::Checkpoints => "Checkpoints icon",
+        ObjectKind::Waypoints => "Waypoints icon",
+        ObjectKind::Exits => "Exits icon",
+        ObjectKind::Essences => "Essences icon",
+        ObjectKind::Strongboxes => "Strongboxes icon",
+        ObjectKind::Shrines => "Shrines icon",
+        ObjectKind::Breaches => "Breaches icon",
+        ObjectKind::Abyss => "Abyss icon",
+        ObjectKind::Expedition => "Expedition icon",
+        ObjectKind::Delirium => "Delirium icon",
+        ObjectKind::Ritual => "Ritual icon",
+        ObjectKind::Quest => "Quest objects icon",
+    }
 }
 
 fn sub_option_checkbox(
@@ -893,17 +989,8 @@ fn message_color(kind: MessageKind) -> egui::Color32 {
 fn draw_modals(app: &mut GuiApp, ctx: &egui::Context) {
     if app.confirm_apply {
         let close = confirm_modal(ctx, "confirm_apply", |ui| {
-            ui.label(theme::heading_text("Apply patches?"));
-            ui.add_space(6.0);
-            ui.label(
-                egui::RichText::new(
-                    "Path of Exile 2 game files will be modified. A backup is created first.",
-                )
-                .color(palette::TEXT_MUTED),
-            );
-            ui.add_space(6.0);
-            ui.label(theme::caption_text(&selected_titles(app)));
-            ui.add_space(12.0);
+            draw_apply_summary(app, ui);
+            ui.add_space(14.0);
             widgets::button_row(ui, |ui| {
                 if ui.add(widgets::primary_button("Apply")).clicked() {
                     app.confirm_apply = false;
@@ -1009,15 +1096,56 @@ fn draw_modals(app: &mut GuiApp, ctx: &egui::Context) {
     }
 }
 
-fn selected_titles(app: &GuiApp) -> String {
-    settings::all_settings()
-        .filter(|setting| {
-            setting.is_on(&app.selected_patches, &app.options)
-                && !setting.is_included(&app.selected_patches)
-        })
-        .map(Setting::title)
-        .collect::<Vec<_>>()
-        .join(", ")
+fn draw_apply_summary(app: &GuiApp, ui: &mut egui::Ui) {
+    let (selected, options) = (&app.selected_patches, &app.options);
+    let counts: [usize; GROUPS.len()] =
+        std::array::from_fn(|index| settings::group_on_count(&GROUPS[index], selected, options));
+    let total: usize = counts.iter().sum();
+    ui.label(theme::heading_text(&apply_heading(total)));
+    ui.add_space(6.0);
+    ui.label(egui::RichText::new("The game files are backed up first.").color(palette::TEXT_MUTED));
+    ui.add_space(12.0);
+    egui::Frame::new()
+        .fill(widgets::tinted(palette::BG_ELEVATED, 140))
+        .stroke(egui::Stroke::new(1.0, palette::BORDER_FAINT))
+        .corner_radius(8)
+        .inner_margin(4)
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            for (group, &count) in GROUPS.iter().zip(&counts) {
+                if count == 0 {
+                    continue;
+                }
+                let names =
+                    || settings::group_on_settings(group, selected, options).map(Setting::title);
+                let accessible = || {
+                    let mut text = format!("{}, {count}:", group.title);
+                    for name in names() {
+                        text.push(' ');
+                        text.push_str(name);
+                        text.push(',');
+                    }
+                    text.pop();
+                    text
+                };
+                let list = |ui: &mut egui::Ui| {
+                    for name in names() {
+                        ui.label(name);
+                    }
+                };
+                let response = widgets::summary_row(ui, group.title, count, accessible);
+                if response.has_focus() {
+                    response.show_tooltip_ui(list);
+                } else {
+                    response.on_hover_ui(list);
+                }
+            }
+        });
+}
+
+fn apply_heading(total: usize) -> String {
+    let plural = if total == 1 { "" } else { "s" };
+    format!("Apply {total} setting{plural}?")
 }
 
 /// Returns true when the modal should close (Esc or backdrop click).
@@ -1152,7 +1280,7 @@ mod tests {
     }
 
     #[test]
-    fn selected_titles_skip_included_sound_rows() {
+    fn apply_summary_skips_included_sound_rows() {
         let app = GuiApp {
             selected_patches: HashSet::from([
                 PatchId::DisableSounds,
@@ -1161,9 +1289,25 @@ mod tests {
             ]),
             ..GuiApp::default()
         };
+        let rows: Vec<(&str, Vec<&str>)> = GROUPS
+            .iter()
+            .map(|group| {
+                let titles =
+                    settings::group_on_settings(group, &app.selected_patches, &app.options)
+                        .map(Setting::title)
+                        .collect();
+                (group.title, titles)
+            })
+            .filter(|(_, titles): &(&str, Vec<&str>)| !titles.is_empty())
+            .collect();
         assert_eq!(
-            selected_titles(&app),
-            "Zoom out farther, Mute all effect sounds"
+            rows,
+            [
+                ("Map and camera", vec!["Zoom out farther"]),
+                ("Sound", vec!["Mute all effect sounds"]),
+            ]
         );
+        assert_eq!(apply_heading(1), "Apply 1 setting?");
+        assert_eq!(apply_heading(12), "Apply 12 settings?");
     }
 }

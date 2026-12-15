@@ -105,7 +105,6 @@ mod tests {
         assert!(matches("increase chance to be omen", text));
         assert!(matches("omen chance", text));
         assert!(!matches("omen damage", text));
-        // Empty and whitespace-only queries match everything.
         assert!(matches("", text));
         assert!(matches("   ", text));
     }
@@ -128,9 +127,7 @@ mod tests {
         let text = "{0}% more Monster Life";
         assert!(matches("\"more monster\"", text));
         assert!(!matches("\"monster more\"", text));
-        // Unquoted, both words still match independently (AND).
         assert!(matches("monster more", text));
-        // Unclosed quote takes the rest of the query.
         assert!(matches("\"more monster", text));
     }
 
@@ -141,7 +138,6 @@ mod tests {
         assert!(!matches("damage !monster", text));
         assert!(!matches("\"!more monster\"", text));
         assert!(!matches("!\"more monster\"", text));
-        // A bare `!` contributes nothing.
         assert!(matches("! damage", text));
     }
 
@@ -197,7 +193,6 @@ mod tests {
             "map_ritual_omen_chance_+%",
             "favours in map have {0}% increased chance to be omens",
         ));
-        // One term hitting the id and the other the text still counts.
         let query = SearchQuery::parse("ritual_omen increased");
         assert!(query.matches(
             "map_ritual_omen_chance_+%",

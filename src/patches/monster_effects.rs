@@ -1035,7 +1035,6 @@ mod tests {
                 "metadata/monsters/golem/stoneobjects.ot",
                 Some("metadata/monsters/golem/stoneobjects"),
             ),
-            // Wrong extension / wrong prefix.
             ("metadata/monsters/boghulk/boghulk.otc", None),
             ("metadata/monsters/boghulk/boghulk.aoc", None),
             ("metadata/effects/spells/fireball/fireball.ao", None),
@@ -1134,7 +1133,6 @@ other = "Metadata/Effects/utility/epks/off.ao"
             Some("metadata/monsters/anchorman/anchormangreen")
         );
         assert!(!aliases.contains_key("shared"));
-        // Short segments never become aliases.
         assert!(!aliases.contains_key("tiny"));
         assert!(!aliases.contains_key("act"));
 
@@ -1249,7 +1247,6 @@ other = "Metadata/Effects/utility/epks/off.ao"
             monster_display("[DNT] Bog Hulk").as_deref(),
             Some("Bog Hulk")
         );
-        // CamelCase internal ids, paths, markers, lowercase ids.
         assert_eq!(monster_display("SummonedSkeleton"), None);
         assert_eq!(
             monster_display("Metadata/Monsters/BogHulk/BogHulk.ot"),
@@ -1344,7 +1341,6 @@ other = "Metadata/Effects/utility/epks/off.ao"
                 .map(String::as_str),
             Some("Sand Spitter")
         );
-        // No name means no entry, and "Any" never leaks in.
         assert!(!displays.contains_key("metadata/monsters/unnamed/unnamed"));
         assert!(displays.values().all(|display| display != "Any"));
     }
@@ -1566,7 +1562,6 @@ other = "Metadata/Effects/utility/epks/off.ao"
                 "Geonor, the Putrid Wolf".to_string()
             ]
         );
-        // Named rows get no derived context.
         let named = rows
             .iter()
             .find(|row| row.display == "Count Geonor")

@@ -3,6 +3,7 @@ use super::effect_skills::EffectSkillOverride;
 use super::minimap::MinimapStyle;
 use super::monster_effects::MonsterEffectOverride;
 use super::monster_icons::MonsterIconStyle;
+use super::object_icons::ObjectIconStyle;
 use crate::bundle::BundleFile;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -28,6 +29,7 @@ pub enum PatchId {
     CompactModLines,
     MonsterHpBar,
     MonsterIcons,
+    ObjectIcons,
 }
 
 #[derive(Debug, Clone)]
@@ -121,6 +123,7 @@ pub struct PatchParams {
     pub zoom: f64,
     pub minimap: MinimapStyle,
     pub monster_icons: MonsterIconStyle,
+    pub object_icons: ObjectIconStyle,
     pub options: PatchOptions,
     pub color_mods: Vec<ColorModEntry>,
     /// Full scopes from the Skills and Others tabs, which also protect their particles.
@@ -136,6 +139,7 @@ impl Default for PatchParams {
             zoom: 2.4,
             minimap: MinimapStyle::default(),
             monster_icons: MonsterIconStyle::default(),
+            object_icons: ObjectIconStyle::default(),
             options: PatchOptions::default(),
             color_mods: default_color_mods(),
             effect_skills: Vec::new(),
@@ -261,6 +265,12 @@ pub fn all_patches() -> &'static [PatchInfo] {
             title: "Mark monsters on the minimap",
             description: "Only monsters within the minimap's range.",
         },
+        PatchInfo {
+            id: PatchId::ObjectIcons,
+            name: "object-icons",
+            title: "Mark objects on the minimap",
+            description: "Only objects within the minimap's range.",
+        },
     ]
 }
 
@@ -369,6 +379,37 @@ const MONSTER_ICON_OPTIONS: &[PatchOption] = &[
     on("unique", "Unique", "Orange-named monsters."),
 ];
 
+const OBJECT_ICON_OPTIONS: &[PatchOption] = &[
+    on("checkpoints", "Checkpoints", "Checkpoints, used or not."),
+    on("waypoints", "Waypoints", "Waypoints."),
+    on("exits", "Exits", "Area exits, doors and portals."),
+    on("essences", "Essences", "Essence monoliths, until opened."),
+    on("strongboxes", "Strongboxes", "Strongboxes, until opened."),
+    on("shrines", "Shrines", "Shrines, until used."),
+    on("breaches", "Breaches", "Breaches, until opened."),
+    on("abyss", "Abyss", "Abyss cracks and pits, until closed."),
+    on(
+        "expedition",
+        "Expedition",
+        "Expedition remnants, until used.",
+    ),
+    on(
+        "delirium",
+        "Delirium",
+        "Delirium shards once the fog shows them, until they burst.",
+    ),
+    on(
+        "ritual",
+        "Ritual",
+        "Ritual altars, until the ritual is done.",
+    ),
+    on(
+        "quest",
+        "Quest objects",
+        "Quest objects, while the quest still needs them.",
+    ),
+];
+
 const MTX_OPTIONS: &[PatchOption] = &[PatchOption {
     key: "town_portals",
     label: "Town portals",
@@ -385,6 +426,7 @@ pub fn patch_options(id: PatchId) -> &'static [PatchOption] {
         PatchId::CompactModLines => COMPACT_MOD_LINES_OPTIONS,
         PatchId::MtxSoft => MTX_OPTIONS,
         PatchId::MonsterIcons => MONSTER_ICON_OPTIONS,
+        PatchId::ObjectIcons => OBJECT_ICON_OPTIONS,
         _ => &[],
     }
 }

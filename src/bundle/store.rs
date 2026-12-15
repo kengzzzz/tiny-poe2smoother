@@ -1114,11 +1114,9 @@ pub(crate) mod tests {
     #[test]
     fn corrupt_index_cache_is_rejected_without_huge_allocations() {
         let key = test_key();
-        // Truncated header and wrong magic.
         assert!(parse_cache_bytes(b"2SI2", &key).is_none());
         assert!(parse_cache_bytes(b"XXXXXXXXXXXXXXXX", &key).is_none());
 
-        // Valid magic + matching key, then corrupt lengths.
         let mut header = Vec::new();
         write_cache_header(&mut header, &key).unwrap();
 

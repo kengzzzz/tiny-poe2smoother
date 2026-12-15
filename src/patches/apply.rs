@@ -3,7 +3,11 @@ use super::color_mods::ColorMatcher;
 use super::effect_dependencies::resolve_full_effect_dependencies;
 use super::effect_skills::EffectsFilter;
 use super::monster_effects::resolve_full_monster_effect_paths;
+use super::monster_icons::{MonsterPlan, plan_monster_icons, wants_monster_icons};
 use super::mtx_effects::kept_mtx_paths;
+use super::object_icons::{
+    ObjectPlan, Templates, load_templates, plan_object_icons, wants_object_icons,
+};
 use super::targeting::{
     effects_targets_path, exact_patch_targets, patch_applies_path, patch_targets_path,
 };
@@ -41,15 +45,45 @@ pub fn compute_patch_set(
         let dependencies = resolve_full_effect_dependencies(store, index, filter)?;
         filter.protect_paths(dependencies);
     }
+    let wants_objects = patches.contains(&PatchId::ObjectIcons);
+    let wants_monsters = patches.contains(&PatchId::MonsterIcons);
+    let (objects, monsters) = {
+        let templates = if (wants_objects && wants_object_icons(&params.options))
+            || (wants_monsters && wants_monster_icons(&params.options))
+        {
+            load_templates(store, index)?
+        } else {
+            Templates::default()
+        };
+        (
+            wants_objects.then(|| {
+                plan_object_icons(
+                    store,
+                    index,
+                    &templates,
+                    &params.options,
+                    &params.object_icons,
+                )
+            }),
+            wants_monsters.then(|| plan_monster_icons(&templates, &params.options)),
+        )
+    };
     let ctx = TransformCtx {
         zoom: params.zoom,
         minimap: &params.minimap,
         monster_icons: &params.monster_icons,
+        monsters: monsters.as_ref(),
+        objects: objects.as_ref(),
         options: &params.options,
         color: color_matcher.as_ref(),
         effects: effects_filter.as_ref(),
     };
-    let candidates = collect_patch_targets(index, &patches, effects_filter.as_ref())?;
+    let targets = Filters {
+        effects: effects_filter.as_ref(),
+        objects: objects.as_ref(),
+        monsters: monsters.as_ref(),
+    };
+    let candidates = collect_patch_targets(index, &patches, targets)?;
     let candidates = dedup_candidates(candidates);
 
     crate::timing!("bundle_read_transform");
@@ -73,14 +107,44 @@ pub fn compute_patch_set(
     build_patch_set_from_transformed(index, &candidates, transformed)
 }
 
+/// Narrow broad patches to the files their settings pick.
+#[derive(Clone, Copy, Default)]
+struct Filters<'a> {
+    effects: Option<&'a EffectsFilter>,
+    objects: Option<&'a ObjectPlan>,
+    monsters: Option<&'a MonsterPlan>,
+}
+
+#[cfg(test)]
+impl<'a> Filters<'a> {
+    const fn effects(filter: &'a EffectsFilter) -> Self {
+        Self {
+            effects: Some(filter),
+            objects: None,
+            monsters: None,
+        }
+    }
+}
+
 fn collect_patch_targets(
     index: &BundleIndex,
     patches: &[PatchId],
-    effects: Option<&EffectsFilter>,
+    filters: Filters<'_>,
 ) -> Result<Vec<(String, BundleFile)>> {
     let patches = unique_patches(patches);
+    let Filters {
+        effects,
+        objects,
+        monsters,
+    } = filters;
     // Full folders are never read.
     let targets_path = |patch: PatchId, path: &str| match patch {
+        PatchId::ObjectIcons => {
+            patch_targets_path(patch, path) && objects.is_some_and(|plan| plan.targets(path))
+        }
+        PatchId::MonsterIcons => {
+            patch_targets_path(patch, path) && monsters.is_some_and(|plan| plan.targets(path))
+        }
         PatchId::Effects => effects_targets_path(path, effects),
         PatchId::Particles => {
             patch_targets_path(patch, path)
@@ -282,9 +346,12 @@ mod tests {
         let index =
             BundleIndex::for_test_paths(&[("metadata/environmentsettings/test.env", "env", 12)]);
 
-        let candidates =
-            collect_patch_targets(&index, &[PatchId::Atmosphere, PatchId::Atmosphere], None)
-                .unwrap();
+        let candidates = collect_patch_targets(
+            &index,
+            &[PatchId::Atmosphere, PatchId::Atmosphere],
+            Filters::default(),
+        )
+        .unwrap();
         let candidates = dedup_candidates(candidates);
 
         assert_eq!(candidates.len(), 1);
@@ -301,7 +368,7 @@ mod tests {
         let candidates = collect_patch_targets(
             &index,
             &[PatchId::Atmosphere, PatchId::Shadow, PatchId::Light],
-            None,
+            Filters::default(),
         )
         .unwrap();
         let candidates = dedup_candidates(candidates);
@@ -322,8 +389,12 @@ mod tests {
             ),
         ]);
 
-        let candidates =
-            collect_patch_targets(&index, &[PatchId::Minimap, PatchId::AtlasFog], None).unwrap();
+        let candidates = collect_patch_targets(
+            &index,
+            &[PatchId::Minimap, PatchId::AtlasFog],
+            Filters::default(),
+        )
+        .unwrap();
         let paths = candidates
             .into_iter()
             .map(|(path, _)| path)
@@ -343,7 +414,8 @@ mod tests {
         let index =
             BundleIndex::for_test_paths(&[("metadata/environmentsettings/test.env", "env", 12)]);
 
-        let err = collect_patch_targets(&index, &[PatchId::Minimap], None).unwrap_err();
+        let err =
+            collect_patch_targets(&index, &[PatchId::Minimap], Filters::default()).unwrap_err();
 
         assert!(
             err.to_string()
@@ -385,7 +457,7 @@ mod tests {
                 PatchId::MonsterSounds,
                 PatchId::MtxSoft,
             ],
-            None,
+            Filters::default(),
         )
         .unwrap();
         let paths = dedup_candidates(candidates)
@@ -448,7 +520,8 @@ mod tests {
         )
         .unwrap();
 
-        let candidates = collect_patch_targets(&index, &[PatchId::Effects], Some(&filter)).unwrap();
+        let candidates =
+            collect_patch_targets(&index, &[PatchId::Effects], Filters::effects(&filter)).unwrap();
         let paths = dedup_candidates(candidates)
             .into_iter()
             .map(|(path, _)| path)
@@ -490,7 +563,7 @@ mod tests {
         let candidates = collect_patch_targets(
             &index,
             &[PatchId::Effects, PatchId::MonsterSounds],
-            Some(&filter),
+            Filters::effects(&filter),
         )
         .unwrap();
         let mut effects_paths = Vec::new();
@@ -537,7 +610,7 @@ mod tests {
         let candidates = collect_patch_targets(
             &index,
             &[PatchId::Effects, PatchId::SkillSounds],
-            Some(&filter),
+            Filters::effects(&filter),
         )
         .unwrap();
         let paths = dedup_candidates(candidates)
@@ -569,7 +642,7 @@ mod tests {
         .unwrap();
 
         assert!(
-            collect_patch_targets(&index, &[PatchId::Effects], Some(&filter))
+            collect_patch_targets(&index, &[PatchId::Effects], Filters::effects(&filter))
                 .unwrap()
                 .is_empty()
         );
@@ -589,7 +662,8 @@ mod tests {
         )
         .unwrap();
 
-        let err = collect_patch_targets(&index, &[PatchId::Effects], Some(&filter)).unwrap_err();
+        let err = collect_patch_targets(&index, &[PatchId::Effects], Filters::effects(&filter))
+            .unwrap_err();
 
         let msg = err.to_string();
         assert!(msg.contains("no matching files in this game version"));
@@ -604,7 +678,8 @@ mod tests {
             ("metadata/terrain/trees/tree.ao", "terrain", 12),
         ]);
 
-        let candidates = collect_patch_targets(&index, &[PatchId::DisableSounds], None).unwrap();
+        let candidates =
+            collect_patch_targets(&index, &[PatchId::DisableSounds], Filters::default()).unwrap();
         let paths = dedup_candidates(candidates)
             .into_iter()
             .map(|(path, _)| path)

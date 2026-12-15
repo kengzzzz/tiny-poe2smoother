@@ -1,10 +1,15 @@
 use eframe::egui;
-use tiny_poe2smoother::patches::{IconColor, IconShape, IconSize, MonsterIcon, Rarity};
+use tiny_poe2smoother::patches::{IconColor, IconShape, IconSize, MarkerIcon};
 
 use super::theme::{self, palette};
 use super::widgets;
 
 const SHAPE_COLUMNS: usize = 6;
+const SHAPE_CELL: egui::Vec2 = egui::vec2(38.0, 32.0);
+const SHAPE_GAP: f32 = 5.0;
+/// The shape grid's width, which the size control matches.
+const GRID_WIDTH: f32 =
+    SHAPE_COLUMNS as f32 * SHAPE_CELL.x + (SHAPE_COLUMNS - 1) as f32 * SHAPE_GAP;
 const OUTLINE: egui::Color32 = egui::Color32::from_rgb(5, 7, 11);
 
 pub const fn color32(color: IconColor) -> egui::Color32 {
@@ -31,9 +36,14 @@ const fn preview_size(size: IconSize) -> f32 {
     }
 }
 
-/// The button that shows a rarity's icon and opens its picker.
-pub fn icon_button(ui: &mut egui::Ui, rarity: Rarity, icon: &mut MonsterIcon) -> egui::Response {
-    let popup_id = ui.make_persistent_id(("monster icon", rarity.key()));
+/// The button that shows a marker's icon and opens its picker. `label` names the button and
+/// keeps its popup apart from the others.
+pub fn icon_button(
+    ui: &mut egui::Ui,
+    label: &'static str,
+    icon: &mut MarkerIcon,
+) -> egui::Response {
+    let popup_id = ui.make_persistent_id(("marker icon", label));
     // egui shows a popup in its own area, so a disabled row would still leave it editable.
     if !ui.is_enabled() && egui::Popup::is_id_open(ui.ctx(), popup_id) {
         egui::Popup::close_id(ui.ctx(), popup_id);
@@ -60,23 +70,15 @@ pub fn icon_button(ui: &mut egui::Ui, rarity: Rarity, icon: &mut MonsterIcon) ->
             egui::pos2(rect.left() + 15.0, rect.center().y),
             egui::Vec2::splat(16.0),
         );
-        if icon.game && rarity.has_game_icon() {
-            painter.text(
+        paint_icon(
+            painter,
+            egui::Rect::from_center_size(
                 preview.center(),
-                egui::Align2::CENTER_CENTER,
-                "G",
-                egui::FontId::new(11.0, theme::family_semibold()),
-                palette::TEXT_SOFT,
-            );
-        } else {
-            let size = preview_size(icon.size);
-            paint_icon(
-                painter,
-                egui::Rect::from_center_size(preview.center(), egui::Vec2::splat(size)),
-                icon.shape,
-                color32(icon.color),
-            );
-        }
+                egui::Vec2::splat(preview_size(icon.size)),
+            ),
+            icon.shape,
+            color32(icon.color),
+        );
         paint_caret(
             painter,
             egui::pos2(rect.right() - 12.0, rect.center().y),
@@ -91,37 +93,24 @@ pub fn icon_button(ui: &mut egui::Ui, rarity: Rarity, icon: &mut MonsterIcon) ->
         .id(popup_id)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .show(|ui| {
-            if picker(ui, rarity, icon) {
+            if picker(ui, icon) {
                 response.mark_changed();
             }
         });
     let current = *icon;
     let enabled = ui.is_enabled();
     response.widget_info(|| {
-        let mut info =
-            egui::WidgetInfo::labeled(egui::accesskit::Role::Button, enabled, button_label(rarity));
-        info.current_text_value = Some(describe(rarity, current));
+        let mut info = egui::WidgetInfo::labeled(egui::accesskit::Role::Button, enabled, label);
+        info.current_text_value = Some(describe(current));
         info
     });
     // Built only while hovered, since every row repaints these buttons.
     response.on_hover_ui(|ui| {
-        ui.label(describe(rarity, current));
+        ui.label(describe(current));
     })
 }
 
-const fn button_label(rarity: Rarity) -> &'static str {
-    match rarity {
-        Rarity::Normal => "Normal icon",
-        Rarity::Magic => "Magic icon",
-        Rarity::Rare => "Rare icon",
-        Rarity::Unique => "Unique icon",
-    }
-}
-
-fn describe(rarity: Rarity, icon: MonsterIcon) -> String {
-    if icon.game && rarity.has_game_icon() {
-        return "Game icon".to_string();
-    }
+fn describe(icon: MarkerIcon) -> String {
     format!(
         "{} {} {}",
         icon.size.name(),
@@ -131,69 +120,122 @@ fn describe(rarity: Rarity, icon: MonsterIcon) -> String {
 }
 
 /// Size, color, and shape always name a real icon, since the game ships every combination.
-fn picker(ui: &mut egui::Ui, rarity: Rarity, icon: &mut MonsterIcon) -> bool {
+fn picker(ui: &mut egui::Ui, icon: &mut MarkerIcon) -> bool {
     let mut changed = false;
     ui.spacing_mut().item_spacing.y = 6.0;
-    if rarity.has_game_icon() {
-        changed |= ui
-            .checkbox(&mut icon.game, "Game icon")
-            .on_hover_text("The icon the game itself uses for this rarity.")
-            .changed();
-        ui.add_space(4.0);
-    }
-    let custom = !(icon.game && rarity.has_game_icon());
-    ui.add_enabled_ui(custom, |ui| {
-        ui.label(theme::caption_text("Size"));
-        ui.horizontal(|ui| {
-            for size in IconSize::ALL {
-                if ui
-                    .add(widgets::chip(size.name(), icon.size == size).selected(icon.size == size))
-                    .clicked()
-                {
-                    icon.size = size;
-                    changed = true;
-                }
-            }
-        });
-        ui.add_space(4.0);
-        ui.label(theme::caption_text("Color"));
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 7.0;
-            for color in IconColor::ALL {
-                let selected = icon.color == color;
-                let response = widgets::color_swatch(ui, color32(color), selected);
-                let enabled = ui.is_enabled();
-                response.widget_info(|| {
-                    egui::WidgetInfo::selected(
-                        egui::accesskit::Role::RadioButton,
-                        enabled,
-                        selected,
-                        color.name(),
-                    )
-                });
-                if response.on_hover_text(color.name()).clicked() {
-                    icon.color = color;
-                    changed = true;
-                }
-            }
-        });
-        ui.add_space(4.0);
-        ui.label(theme::caption_text("Shape"));
-        egui::Grid::new("shapes")
-            .spacing([5.0, 5.0])
-            .show(ui, |ui| {
-                for (index, shape) in IconShape::ALL.into_iter().enumerate() {
-                    let selected = icon.shape == shape;
-                    if shape_cell(ui, shape, color32(icon.color), selected).clicked() {
-                        icon.shape = shape;
-                        changed = true;
-                    }
-                    if (index + 1) % SHAPE_COLUMNS == 0 {
-                        ui.end_row();
-                    }
-                }
+    ui.label(theme::caption_text("Size"));
+    changed |= size_control(ui, icon);
+    ui.add_space(4.0);
+    ui.label(theme::caption_text("Color"));
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 7.0;
+        for color in IconColor::ALL {
+            let selected = icon.color == color;
+            let response = widgets::color_swatch(ui, color32(color), selected);
+            let enabled = ui.is_enabled();
+            response.widget_info(|| {
+                egui::WidgetInfo::selected(
+                    egui::accesskit::Role::RadioButton,
+                    enabled,
+                    selected,
+                    color.name(),
+                )
             });
+            if response.on_hover_text(color.name()).clicked() {
+                icon.color = color;
+                changed = true;
+            }
+        }
     });
+    ui.add_space(4.0);
+    ui.label(theme::caption_text("Shape"));
+    egui::Grid::new("shapes")
+        .spacing([SHAPE_GAP, SHAPE_GAP])
+        .min_col_width(SHAPE_CELL.x)
+        .show(ui, |ui| {
+            for (index, shape) in IconShape::ALL.into_iter().enumerate() {
+                let selected = icon.shape == shape;
+                if shape_cell(ui, shape, color32(icon.color), selected).clicked() {
+                    icon.shape = shape;
+                    changed = true;
+                }
+                if (index + 1) % SHAPE_COLUMNS == 0 {
+                    ui.end_row();
+                }
+            }
+        });
+    changed
+}
+
+fn size_control(ui: &mut egui::Ui, icon: &mut MarkerIcon) -> bool {
+    const HEIGHT: f32 = 28.0;
+    const RADIUS: u8 = 7;
+    let (outer, _) = ui.allocate_exact_size(egui::vec2(GRID_WIDTH, HEIGHT), egui::Sense::hover());
+    let width = outer.width() / IconSize::ALL.len() as f32;
+    let last = IconSize::ALL.len() - 1;
+    let enabled = ui.is_enabled();
+    let mut changed = false;
+    for (index, size) in IconSize::ALL.into_iter().enumerate() {
+        let rect = egui::Rect::from_min_size(
+            outer.min + egui::vec2(width * index as f32, 0.0),
+            egui::vec2(width, HEIGHT),
+        );
+        let response = ui.interact(
+            rect,
+            ui.make_persistent_id(("icon size", index)),
+            egui::Sense::click(),
+        );
+        let selected = icon.size == size;
+        if ui.is_rect_visible(rect) {
+            let left = if index == 0 { RADIUS } else { 0 };
+            let right = if index == last { RADIUS } else { 0 };
+            let corners = egui::CornerRadius {
+                nw: left,
+                sw: left,
+                ne: right,
+                se: right,
+            };
+            let painter = ui.painter();
+            if selected {
+                painter.rect_filled(rect, corners, palette::ACCENT);
+            } else if response.hovered() {
+                painter.rect_filled(rect, corners, palette::BG_ACTIVE);
+            }
+            let (family, color) = if selected {
+                (theme::family_semibold(), palette::TEXT_ON_ACCENT)
+            } else {
+                (egui::FontFamily::Proportional, palette::TEXT_SOFT)
+            };
+            painter.text(
+                rect.center(),
+                egui::Align2::CENTER_CENTER,
+                size.name(),
+                egui::FontId::new(12.0, family),
+                color,
+            );
+            if response.has_focus() {
+                widgets::focus_ring(painter, rect, f32::from(RADIUS));
+            }
+        }
+        response.widget_info(|| {
+            egui::WidgetInfo::selected(
+                egui::accesskit::Role::RadioButton,
+                enabled,
+                selected,
+                size.name(),
+            )
+        });
+        if response.clicked() && !selected {
+            icon.size = size;
+            changed = true;
+        }
+    }
+    ui.painter().rect_stroke(
+        outer,
+        RADIUS,
+        egui::Stroke::new(1.0, palette::BORDER),
+        egui::StrokeKind::Inside,
+    );
     changed
 }
 
@@ -203,7 +245,7 @@ fn shape_cell(
     color: egui::Color32,
     selected: bool,
 ) -> egui::Response {
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(38.0, 32.0), egui::Sense::click());
+    let (rect, response) = ui.allocate_exact_size(SHAPE_CELL, egui::Sense::click());
     if ui.is_rect_visible(rect) {
         let (fill, border) = if selected {
             (widgets::tinted(palette::ACCENT, 40), palette::ACCENT)

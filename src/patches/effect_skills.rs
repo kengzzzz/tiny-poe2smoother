@@ -910,7 +910,6 @@ mod tests {
         let monster_paths: BTreeSet<String> =
             ["metadata/effects/spells/monsters_effects/act3/anchoritemother/idle.ao".to_string()]
                 .into();
-        // Monster paths alone are enough to construct a filter.
         let filter = EffectsFilter::new(&[], monster_paths.clone()).unwrap();
         assert!(filter.has_full());
         assert_eq!(
@@ -927,7 +926,6 @@ mod tests {
             EffectLevel::Reduced
         );
 
-        // Skill folders and monster paths compose.
         let filter = EffectsFilter::new(
             &[EffectSkillOverride {
                 folder: "fireball".to_string(),
@@ -1740,7 +1738,6 @@ mod tests {
         for unit in "Hi".encode_utf16() {
             terminated.extend_from_slice(&unit.to_le_bytes());
         }
-        // A properly NUL-terminated run still resolves.
         let mut with_nul = terminated.clone();
         with_nul.extend_from_slice(&0u16.to_le_bytes());
         assert_eq!(utf16le_string_at(&with_nul, 0).as_deref(), Some("Hi"));

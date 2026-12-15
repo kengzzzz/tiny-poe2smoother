@@ -1,9 +1,11 @@
 # Changelog
 
-## Unreleased
+## 0.10.0 - 2026-12-15
 
 ### Changes
-- New in Map and camera: "Mark monsters on the minimap". It puts an icon on normal, magic, rare, or unique monsters near you. Pick each icon's size, color, and shape. Rare and unique monsters can also use the game's own icon. Rare and unique start checked.
+- New in Map and camera: "Mark monsters on the minimap". It puts an icon on normal, magic, rare, or unique monsters near you. Pick each icon's size, color, and shape. Rare and unique start checked.
+- New in Map and camera: "Mark objects on the minimap". It puts an icon on checkpoints, waypoints, exits, essences, strongboxes, shrines, breaches, abyss cracks and pits, expedition remnants, delirium shards, ritual altars, and quest objects near you. Pick a size, color, and shape for each kind. A marker goes away once its object is used, and quest objects only show while the quest needs them.
+- The Apply confirmation is shorter. It counts your settings per group, and hovering a group lists them.
 
 ## 0.9.0 - 2026-12-11
 
