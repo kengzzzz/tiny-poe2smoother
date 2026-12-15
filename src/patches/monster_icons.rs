@@ -447,14 +447,13 @@ mod tests {
                 "{handler}"
             );
         }
-        let clear = &text[text.find("tps_icon_clear =").unwrap()..];
-        for step in [
-            "this.tps_icon.HideMinimapIcon();",
-            "this.tps_icon.Delete();",
-            "this.tps_icon = null;",
-        ] {
-            assert!(clear.contains(step), "{step}");
-        }
+        let clear = text[text.find("tps_icon_clear =").unwrap()..]
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(clear.starts_with(
+            "tps_icon_clear = { IfExists( this.tps_icon, () { this.tps_icon.HideMinimapIcon(); this.tps_icon.Delete(); this.tps_icon = null; } ); }"
+        ));
     }
 
     #[test]

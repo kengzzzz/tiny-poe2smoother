@@ -1777,15 +1777,17 @@ mod tests {
     }
 
     fn assert_cleans_up(text: &str) {
-        let delete = handler(text, "on_delete");
-        for step in [
-            "this.tps_obj_poll_on = 0;",
-            "this.tps_obj.HideMinimapIcon();",
-            "this.tps_obj.Delete();",
-            "this.tps_obj = null;",
-        ] {
-            assert!(delete.contains(step), "{step} missing from {delete}");
-        }
+        let delete = handler(text, "on_delete")
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(delete.contains("this.tps_obj_poll_on = 0;"), "{delete}");
+        assert!(
+            delete.contains(
+                "IfExists( this.tps_obj, () { this.tps_obj.HideMinimapIcon(); this.tps_obj.Delete(); this.tps_obj = null; } );"
+            ),
+            "{delete}"
+        );
     }
 
     /// The sync handler applies the visibility and flag settings to the marker.
@@ -1914,6 +1916,11 @@ mod tests {
             "If( this.tps_obj_icon == 0, () { this.tps_obj.SetMinimapIcon( LootFilterSmallPurpleHexagon ); } );"
         ));
         assert!(text.contains("on_construction_complete =\r\n\t\t{\r\n\t\t\tIfExists( this.tps_obj_seen, {}, () { this.tps_obj_vis = 1; } );"));
+        let construction = handler(&text, "on_construction_complete");
+        let icon = construction.find("this.tps_obj_icon = 0;").expect("icon");
+        let ready = construction.find("this.tps_obj_ready = 1;").expect("ready");
+        let sync = construction.find("Call( tps_obj_sync );").expect("sync");
+        assert!(icon < ready && ready < sync, "{construction}");
         assert_cleans_up(&text);
         assert!(balanced(&text));
         assert!(!text.replace("\r\n", "").contains('\n'));
