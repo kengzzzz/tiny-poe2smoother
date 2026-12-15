@@ -989,17 +989,8 @@ fn message_color(kind: MessageKind) -> egui::Color32 {
 fn draw_modals(app: &mut GuiApp, ctx: &egui::Context) {
     if app.confirm_apply {
         let close = confirm_modal(ctx, "confirm_apply", |ui| {
-            ui.label(theme::heading_text("Apply patches?"));
-            ui.add_space(6.0);
-            ui.label(
-                egui::RichText::new(
-                    "Path of Exile 2 game files will be modified. A backup is created first.",
-                )
-                .color(palette::TEXT_MUTED),
-            );
-            ui.add_space(6.0);
-            ui.label(theme::caption_text(&selected_titles(app)));
-            ui.add_space(12.0);
+            draw_apply_summary(app, ui);
+            ui.add_space(14.0);
             widgets::button_row(ui, |ui| {
                 if ui.add(widgets::primary_button("Apply")).clicked() {
                     app.confirm_apply = false;
@@ -1105,15 +1096,41 @@ fn draw_modals(app: &mut GuiApp, ctx: &egui::Context) {
     }
 }
 
-fn selected_titles(app: &GuiApp) -> String {
-    settings::all_settings()
-        .filter(|setting| {
-            setting.is_on(&app.selected_patches, &app.options)
-                && !setting.is_included(&app.selected_patches)
-        })
-        .map(Setting::title)
-        .collect::<Vec<_>>()
-        .join(", ")
+/// The settings Apply writes, counted per sidebar group, with the names in each row's hover text.
+fn draw_apply_summary(app: &GuiApp, ui: &mut egui::Ui) {
+    let (selected, options) = (&app.selected_patches, &app.options);
+    let total: usize = GROUPS
+        .iter()
+        .map(|group| settings::group_on_count(group, selected, options))
+        .sum();
+    ui.label(theme::heading_text(&apply_heading(total)));
+    ui.add_space(6.0);
+    ui.label(egui::RichText::new("The game files are backed up first.").color(palette::TEXT_MUTED));
+    ui.add_space(12.0);
+    egui::Frame::new()
+        .fill(widgets::tinted(palette::BG_ELEVATED, 140))
+        .stroke(egui::Stroke::new(1.0, palette::BORDER_FAINT))
+        .corner_radius(8)
+        .inner_margin(4)
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            for group in GROUPS {
+                let count = settings::group_on_count(group, selected, options);
+                if count == 0 {
+                    continue;
+                }
+                widgets::summary_row(ui, group.title, count).on_hover_ui(|ui| {
+                    for setting in settings::group_on_settings(group, selected, options) {
+                        ui.label(setting.title());
+                    }
+                });
+            }
+        });
+}
+
+fn apply_heading(total: usize) -> String {
+    let plural = if total == 1 { "" } else { "s" };
+    format!("Apply {total} setting{plural}?")
 }
 
 /// Returns true when the modal should close (Esc or backdrop click).
@@ -1248,7 +1265,7 @@ mod tests {
     }
 
     #[test]
-    fn selected_titles_skip_included_sound_rows() {
+    fn apply_summary_skips_included_sound_rows() {
         let app = GuiApp {
             selected_patches: HashSet::from([
                 PatchId::DisableSounds,
@@ -1257,9 +1274,25 @@ mod tests {
             ]),
             ..GuiApp::default()
         };
+        let rows: Vec<(&str, Vec<&str>)> = GROUPS
+            .iter()
+            .map(|group| {
+                let titles =
+                    settings::group_on_settings(group, &app.selected_patches, &app.options)
+                        .map(Setting::title)
+                        .collect();
+                (group.title, titles)
+            })
+            .filter(|(_, titles): &(&str, Vec<&str>)| !titles.is_empty())
+            .collect();
         assert_eq!(
-            selected_titles(&app),
-            "Zoom out farther, Mute all effect sounds"
+            rows,
+            [
+                ("Map and camera", vec!["Zoom out farther"]),
+                ("Sound", vec!["Mute all effect sounds"]),
+            ]
         );
+        assert_eq!(apply_heading(1), "Apply 1 setting?");
+        assert_eq!(apply_heading(12), "Apply 12 settings?");
     }
 }

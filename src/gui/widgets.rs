@@ -142,25 +142,50 @@ pub fn count_label(count: usize, noun: &str) -> String {
 
 pub fn nav_item(ui: &mut egui::Ui, title: &str, count: usize, active: bool) -> egui::Response {
     let (rect, response) = nav_rect(ui, title, active, true);
-    let painter = ui.painter();
     if count > 0 {
-        let galley = painter.layout_no_wrap(
-            count.to_string(),
-            egui::FontId::new(11.5, theme::family_semibold()),
-            palette::TEXT_ON_ACCENT,
-        );
-        let badge = egui::Rect::from_center_size(
+        count_badge(
+            ui.painter(),
             rect.right_center() - egui::vec2(18.0, 0.0),
-            egui::vec2((galley.size().x + 12.0).max(20.0), 18.0),
-        );
-        painter.rect_filled(badge, 9.0, palette::ACCENT);
-        painter.galley(
-            badge.center() - galley.size() / 2.0,
-            galley,
-            palette::TEXT_ON_ACCENT,
+            count,
         );
     }
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// A group name with the sidebar's count badge, lit on hover so its hover text is found.
+pub fn summary_row(ui: &mut egui::Ui, title: &str, count: usize) -> egui::Response {
+    let (rect, response) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 32.0), egui::Sense::hover());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, title));
+    let painter = ui.painter();
+    if response.hovered() {
+        painter.rect_filled(rect, 6.0, palette::BG_ELEVATED);
+    }
+    painter.text(
+        rect.left_center() + egui::vec2(12.0, 0.0),
+        egui::Align2::LEFT_CENTER,
+        title,
+        egui::FontId::new(13.5, egui::FontFamily::Proportional),
+        palette::TEXT_SOFT,
+    );
+    count_badge(painter, rect.right_center() - egui::vec2(18.0, 0.0), count);
+    response
+}
+
+fn count_badge(painter: &egui::Painter, center: egui::Pos2, count: usize) {
+    let galley = painter.layout_no_wrap(
+        count.to_string(),
+        egui::FontId::new(11.5, theme::family_semibold()),
+        palette::TEXT_ON_ACCENT,
+    );
+    let badge =
+        egui::Rect::from_center_size(center, egui::vec2((galley.size().x + 12.0).max(20.0), 18.0));
+    painter.rect_filled(badge, 9.0, palette::ACCENT);
+    painter.galley(
+        badge.center() - galley.size() / 2.0,
+        galley,
+        palette::TEXT_ON_ACCENT,
+    );
 }
 
 /// A sidebar entry that opens a list, with a plain count instead of a badge.

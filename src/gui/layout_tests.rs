@@ -253,7 +253,7 @@ fn apply_confirm_shrinks_after_a_long_title_list() {
         app.confirm_apply = true;
     };
     let gap = |harness: &Harness<'_, GuiApp>| {
-        rect(harness, "Cancel").top() - rect(harness, "Apply patches?").top()
+        rect(harness, "Cancel").top() - rect(harness, "The game files are backed up first.").top()
     };
     let mut fresh = app();
     short(&mut fresh);
@@ -277,6 +277,31 @@ fn apply_confirm_shrinks_after_a_long_title_list() {
         "{} against {fresh_gap}",
         gap(&harness)
     );
+}
+
+#[test]
+fn apply_confirm_lists_a_group_on_hover() {
+    let mut harness = harness(
+        GuiApp {
+            selected_patches: [PatchId::Camera, PatchId::Minimap, PatchId::Atmosphere]
+                .into_iter()
+                .collect(),
+            confirm_apply: true,
+            ..app()
+        },
+        DEFAULT,
+    );
+    harness.get_by_label("Apply 3 settings?");
+    assert!(harness.query_by_label("Zoom out farther").is_none());
+    let row = harness
+        .get_all_by_label("Map and camera")
+        .max_by(|a, b| a.rect().left().total_cmp(&b.rect().left()))
+        .unwrap();
+    assert!(row.rect().left() > rect(&harness, "Cancel").left() - 200.0);
+    row.hover();
+    harness.run_steps(40);
+    harness.get_by_label("Zoom out farther");
+    harness.get_by_label("Reveal the minimap");
 }
 
 #[test]

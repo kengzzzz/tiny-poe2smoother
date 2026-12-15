@@ -293,12 +293,20 @@ fn contains_ignore_case(haystack: &str, needle: &str) -> bool {
             .any(|window| window.eq_ignore_ascii_case(needle))
 }
 
-pub fn group_on_count(group: &Group, selected: &HashSet<PatchId>, options: &PatchOptions) -> usize {
+/// The rows of a group that are on, leaving out rows another selected row already covers.
+pub fn group_on_settings<'a>(
+    group: &'a Group,
+    selected: &'a HashSet<PatchId>,
+    options: &'a PatchOptions,
+) -> impl Iterator<Item = &'a Setting> {
     group
         .settings
         .iter()
         .filter(|setting| setting.is_on(selected, options) && !setting.is_included(selected))
-        .count()
+}
+
+pub fn group_on_count(group: &Group, selected: &HashSet<PatchId>, options: &PatchOptions) -> usize {
+    group_on_settings(group, selected, options).count()
 }
 
 /// What a preset switch changed, for the banner, its markers, and Undo.
