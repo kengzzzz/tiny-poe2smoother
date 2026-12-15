@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.10.0 - 2026-12-15
 
 ### Changes
 - New in Map and camera: "Mark monsters on the minimap". It puts an icon on normal, magic, rare, or unique monsters near you. Pick each icon's size, color, and shape. Rare and unique start checked.
