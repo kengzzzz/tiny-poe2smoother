@@ -512,6 +512,19 @@ mod tests {
             IconShape::UpsideDownHouse,
         );
         assert_eq!(house.id(), "LootFilterMediumGreyUpsideDownHouse");
+        // Every combination was checked against the game's icon table on 2026-12-15.
+        let colors: Vec<&str> = IconColor::ALL.iter().map(|color| color.name()).collect();
+        assert_eq!(
+            colors.join(" "),
+            "Red Green Blue Brown White Yellow Cyan Grey Orange Pink Purple"
+        );
+        let shapes: Vec<&str> = IconShape::ALL.iter().map(|shape| shape.id_name()).collect();
+        assert_eq!(
+            shapes.join(" "),
+            "Circle Diamond Hexagon Square Star Triangle Cross Moon Raindrop Kite Pentagon UpsideDownHouse"
+        );
+        let sizes: Vec<&str> = IconSize::ALL.iter().map(|size| size.name()).collect();
+        assert_eq!(sizes.join(" "), "Small Medium Large");
     }
 
     #[test]

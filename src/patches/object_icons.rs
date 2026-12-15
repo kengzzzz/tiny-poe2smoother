@@ -2338,7 +2338,7 @@ mod tests {
         let quest_path = "metadata/chests/questchest.ot";
         let quest = "version 3\nextends \"Metadata/Chests/Chest\"\n\nMinimapIcon\n{\n\ticon = QuestObject\n}\n";
         let box_path = "metadata/chests/lutebox.ot";
-        let lute = "version 3\nextends \"Metadata/Chests/QuestChest\"\n\nStateMachine\n{\n\tper_player_quest_flag_state_open_1 = \"Delivered\"\n\tper_player_quest_flag_state_openused_1 = \"Used\"\n\tper_player_quest_flag_state_opened_1 = \"Used\"\n\tper_player_quest_flag_state_questitemheldhide_1 = \"Held\"\n\tper_player_quest_flag_state_questdonehide_1 = \"Done\"\n}\n";
+        let lute = "version 3\nextends \"Metadata/Chests/QuestChest\"\n\nStateMachine\n{\n\tper_player_quest_flag_state_open_1 = \"Delivered\"\n\tper_player_quest_flag_state_openused_1 = \"Used\"\n\tper_player_quest_flag_state_opened_1 = \"Opened\"\n\tper_player_quest_flag_state_questitemheldhide_1 = \"Held\"\n\tper_player_quest_flag_state_questdonehide_1 = \"Done\"\n}\n";
         let plan = plan_for(
             &[(chest_path, chest), (quest_path, quest), (box_path, lute)],
             &[ObjectKind::Quest],
@@ -2354,7 +2354,7 @@ mod tests {
             format!("IfQuestFlagSet( player, {flag}, () {{ this.tps_obj_flag = 1; }}, () {{}} );")
         };
         let out = patched(&plan, box_path, lute);
-        for flag in ["Delivered", "Used", "Held", "Done"] {
+        for flag in ["Delivered", "Used", "Opened", "Held", "Done"] {
             assert_eq!(out.matches(&check(flag)).count(), 1, "{flag}");
         }
 
@@ -2472,9 +2472,10 @@ mod tests {
         let hide = "this.tps_obj_seen = 1; this.tps_obj_vis = 0; Call( tps_obj_sync );";
         for state in ["on_state_visible_1", "create_state_visible_1"] {
             let body = handler(&out, state);
-            assert!(body.contains("IfState( detonate, 0, () {"), "{body}");
             assert!(
-                body.find(show).unwrap() < body.find(hide).unwrap(),
+                body.contains(&format!(
+                    "IfState( detonate, 0, () {{ {show} }}, () {{ {hide} }} );"
+                )),
                 "{body}"
             );
         }
@@ -2588,6 +2589,503 @@ mod tests {
         assert_eq!(construction.matches("Qux();").count(), 1, "{construction}");
     }
 
+    fn collapsed(text: &str) -> String {
+        text.split_whitespace().collect::<Vec<_>>().join(" ")
+    }
+
+    #[test]
+    fn a_marked_tree_is_exactly_the_reviewed_script() {
+        assert_eq!(ICON_TABLE_PATH, "data/balance/minimapicons.datc64");
+        let root_path = "metadata/miscellaneousobjects/breach/breachobject.ot";
+        let root = "version 3\nextends \"nothing\"\n\nBaseEvents\n{\n}\n\nTransitionable\n{\n}\n\nMinimapIcon\n{\n\ticon = 4\n\thide_flag = Done\n}\n\nclient\n{\n\tBaseEvents\n\t{\n\t\ton_delete = { Old(); }\n\t}\n}\n";
+        let child_path = "metadata/miscellaneousobjects/breach/breachsmall.ot";
+        let child = "version 3\nextends \"Metadata/MiscellaneousObjects/Breach/BreachObject\"\n\nMinimapIcon\n{\n\tstart_hidden = true\n}\n\nclient\n{\n\tTransitionable\n\t{\n\t\ton_transition = { ShowMinimapIcon(); }\n\t}\n}\n";
+        let grandchild_path = "metadata/miscellaneousobjects/breach/breachquest.ot";
+        let grandchild = "version 3\nextends \"Metadata/MiscellaneousObjects/Breach/BreachSmall\"\n\nMinimapIcon\n{\n\ticon = QuestObject\n}\n";
+        let plan = plan_for(
+            &[
+                (root_path, root),
+                (child_path, child),
+                (grandchild_path, grandchild),
+            ],
+            &[ObjectKind::Breaches],
+            &ObjectIconStyle::DEFAULT,
+        );
+        let hide = "this.tps_obj_seen = 1; this.tps_obj_vis = 0; Call( tps_obj_sync );";
+        let clear = "this.tps_obj_poll_on = 0; IfExists( this.tps_obj, () { this.tps_obj.HideMinimapIcon(); this.tps_obj.Delete(); this.tps_obj = null; } );";
+        let poll = "tps_obj_poll = {
+            this.tps_obj_flag = 0;
+            IfQuestFlagSet( player, Done, () { this.tps_obj_flag = 1; }, () {} );
+            Call( tps_obj_sync );
+            Delay( 2.0, { If( this.tps_obj_poll_on == 1, () { Call( tps_obj_poll ); } ); } );
+        }";
+        let expected_root = format!(
+            "version 3 extends \"nothing\" BaseEvents {{ }} Transitionable {{ }}
+            MinimapIcon {{ icon = 4 hide_flag = Done }}
+            client {{
+                Transitionable {{
+                    create_transitioned = {{ {hide} }}
+                    on_transition = {{ {hide} }}
+                }}
+                Functions {{
+                    {poll}
+                    tps_obj_sync = {{
+                        IfExists( this.tps_obj_ready, () {{
+                            this.tps_obj_show = 1;
+                            If( this.tps_obj_vis == 0, () {{ this.tps_obj_show = 0; }} );
+                            If( this.tps_obj_flag == 1, () {{ this.tps_obj_show = 0; }} );
+                            If( this.tps_obj_show == 1, () {{
+                                IfExists( this.tps_obj, {{}}, () {{
+                                    this.tps_obj = SpawnObject( 'Metadata/Terrain/Gallows/Leagues/Incursion/Objects/MinimapIcons/IncursionRoomMinimapIcon' );
+                                    this.tps_obj.SetLocation( this.GetLocation(), 1 );
+                                }} );
+                                If( this.tps_obj_icon == 0, () {{ this.tps_obj.SetMinimapIcon( LootFilterSmallRedMoon ); }} );
+                                If( this.tps_obj_icon == 1, () {{ this.tps_obj.SetMinimapIcon( LootFilterSmallYellowUpsideDownHouse ); }} );
+                                this.tps_obj.ShowMinimapIcon();
+                            }} );
+                            If( this.tps_obj_show == 0, () {{
+                                IfExists( this.tps_obj, () {{ this.tps_obj.HideMinimapIcon(); }} );
+                            }} );
+                        }} );
+                    }}
+                }}
+                BaseEvents {{
+                    on_construction_complete = {{
+                        IfExists( this.tps_obj_l2, {{}}, () {{
+                            IfExists( this.tps_obj_l1, {{}}, () {{
+                                IfExists( this.tps_obj_seen, {{}}, () {{ this.tps_obj_vis = 1; }} );
+                                this.tps_obj_icon = 0;
+                                this.tps_obj_flag = 0;
+                                this.tps_obj_ready = 1;
+                                this.tps_obj_poll_on = 1;
+                                Call( tps_obj_poll );
+                            }} );
+                        }} );
+                        Call( tps_obj_sync );
+                    }}
+                    on_delete = {{ {clear} Old(); }}
+                }}
+            }}"
+        );
+        let expected_child = format!(
+            "version 3 extends \"Metadata/MiscellaneousObjects/Breach/BreachObject\"
+            MinimapIcon {{ start_hidden = true }}
+            client {{
+                Functions {{ {poll} }}
+                BaseEvents {{
+                    on_delete = {{ {clear} Old(); }}
+                    on_construction_complete = {{
+                        IfExists( this.tps_obj_l2, {{}}, () {{
+                            this.tps_obj_l1 = 1;
+                            IfExists( this.tps_obj_seen, {{}}, () {{ this.tps_obj_vis = 0; }} );
+                            this.tps_obj_icon = 0;
+                            this.tps_obj_flag = 0;
+                            this.tps_obj_ready = 1;
+                            this.tps_obj_poll_on = 1;
+                            Call( tps_obj_poll );
+                        }} );
+                        Call( tps_obj_sync );
+                    }}
+                }}
+                Transitionable {{
+                    on_transition = {{ {hide} ShowMinimapIcon(); this.tps_obj_seen = 1; this.tps_obj_vis = 1; Call( tps_obj_sync ); }}
+                }}
+            }}"
+        );
+        // The quest kind is off, so its owner keeps the marker hidden and never polls.
+        let expected_grandchild = format!(
+            "version 3 extends \"Metadata/MiscellaneousObjects/Breach/BreachSmall\"
+            MinimapIcon {{ icon = QuestObject }}
+            client {{
+                BaseEvents {{
+                    on_delete = {{ {clear} Old(); }}
+                    on_construction_complete = {{
+                        this.tps_obj_l2 = 1;
+                        IfExists( this.tps_obj_seen, {{}}, () {{ this.tps_obj_vis = 0; }} );
+                        this.tps_obj_icon = 1;
+                        this.tps_obj_flag = 1;
+                        this.tps_obj_ready = 1;
+                        Call( tps_obj_sync );
+                    }}
+                }}
+            }}"
+        );
+        let normal = |text: &str| collapsed(text).replace("( )", "()").replace("{ }", "{}");
+        assert_eq!(
+            normal(&patched(&plan, root_path, root)),
+            normal(&expected_root)
+        );
+        assert_eq!(
+            normal(&patched(&plan, child_path, child)),
+            normal(&expected_child)
+        );
+        assert_eq!(
+            normal(&patched(&plan, grandchild_path, grandchild)),
+            normal(&expected_grandchild)
+        );
+    }
+
+    #[test]
+    fn every_kind_starts_from_its_roots_with_its_hooks_and_icon() {
+        let hide = "this.tps_obj_seen = 1; this.tps_obj_vis = 0; Call( tps_obj_sync );";
+        let show = "this.tps_obj_seen = 1; this.tps_obj_vis = 1; Call( tps_obj_sync );";
+        let delirium = format!("IfState( detonate, 0, () {{ {show} }}, () {{ {hide} }} );");
+        let shrine = [
+            ("on_interaction_started", hide),
+            ("on_death", hide),
+            ("on_spawned_dead", hide),
+        ];
+        let breach = [("on_transition", hide), ("create_transitioned", hide)];
+        let shard = [
+            ("on_state_visible_1", delirium.as_str()),
+            ("create_state_visible_1", delirium.as_str()),
+            ("on_state_detonate_1", hide),
+            ("create_state_detonate_1", hide),
+        ];
+        let checkpoint = "LootFilterSmallPinkStar";
+        let essence = "LootFilterSmallPurpleHexagon";
+        let strongbox = "LootFilterSmallYellowSquare";
+        let red_moon = "LootFilterSmallRedMoon";
+        let pentagon = "LootFilterSmallWhitePentagon";
+        type Root<'h> = (
+            ObjectKind,
+            &'static str,
+            &'static str,
+            &'h [(&'static str, &'h str)],
+        );
+        let roots: &[Root<'_>] = &[
+            (
+                ObjectKind::Checkpoints,
+                "metadata/miscellaneousobjects/checkpointbase.ot",
+                checkpoint,
+                &[],
+            ),
+            (
+                ObjectKind::Checkpoints,
+                "metadata/miscellaneousobjects/checkpoints/checkpoint_endgame.ot",
+                checkpoint,
+                &[],
+            ),
+            (
+                ObjectKind::Checkpoints,
+                "metadata/miscellaneousobjects/checkpoints/checkpoint_endgame_boss.ot",
+                checkpoint,
+                &[],
+            ),
+            (
+                ObjectKind::Checkpoints,
+                "metadata/miscellaneousobjects/checkpoints/checkpoint_incursion.ot",
+                checkpoint,
+                &[],
+            ),
+            (
+                ObjectKind::Waypoints,
+                "metadata/miscellaneousobjects/waypoint.ot",
+                "LootFilterSmallCyanDiamond",
+                &[],
+            ),
+            (
+                ObjectKind::Exits,
+                "metadata/miscellaneousobjects/areatransition.ot",
+                "LootFilterSmallOrangeTriangle",
+                &[],
+            ),
+            (
+                ObjectKind::Essences,
+                "metadata/miscellaneousobjects/monolith.ot",
+                essence,
+                &[],
+            ),
+            (
+                ObjectKind::Essences,
+                "metadata/miscellaneousobjects/monolith_landmark.ot",
+                essence,
+                &[],
+            ),
+            (
+                ObjectKind::Essences,
+                "metadata/miscellaneousobjects/supermonolith.ot",
+                essence,
+                &[],
+            ),
+            (
+                ObjectKind::Strongboxes,
+                "metadata/chests/strongboxes/strongbox.ot",
+                strongbox,
+                &[],
+            ),
+            (
+                ObjectKind::Strongboxes,
+                "metadata/chests/strongboxes/gemstrongbox.ot",
+                strongbox,
+                &[],
+            ),
+            (
+                ObjectKind::Shrines,
+                "metadata/shrines/shrine.ot",
+                "LootFilterSmallBlueCross",
+                &shrine,
+            ),
+            (
+                ObjectKind::Shrines,
+                "metadata/shrines/darkshrine.ot",
+                "LootFilterSmallBlueCross",
+                &shrine,
+            ),
+            (
+                ObjectKind::Breaches,
+                "metadata/miscellaneousobjects/breach/breachobject.ot",
+                red_moon,
+                &breach,
+            ),
+            (
+                ObjectKind::Breaches,
+                "metadata/miscellaneousobjects/breach/endgamebreach.ot",
+                red_moon,
+                &breach,
+            ),
+            (
+                ObjectKind::Breaches,
+                "metadata/miscellaneousobjects/brequel/brequelinitiator.ot",
+                red_moon,
+                &[],
+            ),
+            (
+                ObjectKind::Breaches,
+                "metadata/miscellaneousobjects/brequel/brequelstabiliser.ot",
+                red_moon,
+                &[],
+            ),
+            (
+                ObjectKind::Abyss,
+                "metadata/miscellaneousobjects/abyss/abysscrack.ot",
+                "LootFilterSmallGreenRaindrop",
+                &[],
+            ),
+            (
+                ObjectKind::Abyss,
+                "metadata/miscellaneousobjects/abyss/abyssnodebase.ot",
+                "LootFilterSmallGreenRaindrop",
+                &[("on_transition_to_3", hide)],
+            ),
+            (
+                ObjectKind::Expedition,
+                "metadata/miscellaneousobjects/expedition2/expedition2encounter.ot",
+                "LootFilterSmallBrownKite",
+                &[],
+            ),
+            (
+                ObjectKind::Delirium,
+                "metadata/miscellaneousobjects/delirium/deliriumshardboss.ot",
+                pentagon,
+                &shard,
+            ),
+            (
+                ObjectKind::Delirium,
+                "metadata/miscellaneousobjects/delirium/deliriumshardboss2.ot",
+                pentagon,
+                &shard,
+            ),
+            (
+                ObjectKind::Delirium,
+                "metadata/miscellaneousobjects/delirium/deliriumshardpausefog.ot",
+                pentagon,
+                &shard,
+            ),
+            (
+                ObjectKind::Delirium,
+                "metadata/miscellaneousobjects/delirium/deliriumshardseethingchyme.ot",
+                pentagon,
+                &shard,
+            ),
+            (
+                ObjectKind::Delirium,
+                "metadata/miscellaneousobjects/delirium/deliriumshardeliteupgrade.ot",
+                pentagon,
+                &shard,
+            ),
+            (
+                ObjectKind::Delirium,
+                "metadata/miscellaneousobjects/delirium/deliriummirroredboss.ot",
+                pentagon,
+                &shard,
+            ),
+            (
+                ObjectKind::Delirium,
+                "metadata/miscellaneousobjects/delirium/deliriumbossspawnsgrandmirror.ot",
+                pentagon,
+                &shard,
+            ),
+            (
+                ObjectKind::Delirium,
+                "metadata/miscellaneousobjects/delirium/deliriumadddelimodstorares.ot",
+                pentagon,
+                &shard,
+            ),
+            (
+                ObjectKind::Ritual,
+                "metadata/misc/rune.ot",
+                "LootFilterSmallRedCircle",
+                &[],
+            ),
+            (
+                ObjectKind::Quest,
+                "metadata/misc/quest.ot",
+                "LootFilterSmallYellowUpsideDownHouse",
+                &[],
+            ),
+            (
+                ObjectKind::Quest,
+                "metadata/misc/questchest.ot",
+                "LootFilterSmallYellowUpsideDownHouse",
+                &[("on_open", hide)],
+            ),
+        ];
+        assert_eq!(ROOTS.len(), roots.len() - 3);
+        let components = "BaseEvents\n{\n}\n\nTransitionable\n{\n}\n\nLife\n{\n}\n\nInteractionAction\n{\n}\n\nStateMachine\n{\n}\n";
+        for &(kind, path, id, hooks) in roots {
+            let icon = match kind {
+                ObjectKind::Ritual => "RitualRune",
+                ObjectKind::Quest => "QuestObject",
+                _ => "1",
+            };
+            let chest = if path.ends_with("questchest.ot") {
+                "\nChest\n{\n}\n"
+            } else {
+                ""
+            };
+            let text = format!(
+                "version 3\nextends \"nothing\"\n\n{components}{chest}\nMinimapIcon\n{{\n\ticon = {icon}\n}}\n"
+            );
+            let others: Vec<ObjectKind> = ObjectKind::ALL
+                .into_iter()
+                .filter(|other| *other != kind)
+                .collect();
+            assert!(
+                !plan_for(&[(path, &text)], &others, &ObjectIconStyle::DEFAULT).targets(path),
+                "{path}"
+            );
+            let plan = plan_for(&[(path, &text)], &[kind], &ObjectIconStyle::DEFAULT);
+            let out = patched(&plan, path, &text);
+            assert!(out.contains(&format!("SetMinimapIcon( {id} )")), "{path}");
+            for (name, code) in hooks {
+                assert_eq!(
+                    collapsed(handler(&out, name)),
+                    format!("{name} = {{ {code} }}"),
+                    "{path}"
+                );
+            }
+            let actions: usize = hooks
+                .iter()
+                .map(|(_, code)| code.matches("tps_obj_seen = 1;").count())
+                .sum();
+            assert_eq!(out.matches("tps_obj_seen = 1;").count(), actions, "{path}");
+        }
+    }
+
+    #[test]
+    fn hide_on_transition_hides_and_shows_again() {
+        let text = WAYPOINT_TEXT
+            .replace(
+                "\tRender\n\t{\n\t}\n}\n",
+                "\tRender\n\t{\n\t}\n}\n\nTransitionable\n{\n}\n",
+            )
+            .replace("\ticon = 9\n", "\ticon = 9\n\thide_on_transition = true\n");
+        let plan = plan_for(
+            &[(WAYPOINT, &text)],
+            &[ObjectKind::Essences],
+            &ObjectIconStyle::DEFAULT,
+        );
+        let out = patched(&plan, WAYPOINT, &text);
+        let client = &out[out.find("client").unwrap()..];
+        let action = |visible: u8| {
+            format!("this.tps_obj_seen = 1; this.tps_obj_vis = {visible}; Call( tps_obj_sync );")
+        };
+        for (name, visible) in [
+            ("on_transition", 0),
+            ("create_transitioned", 0),
+            ("on_untransition", 1),
+        ] {
+            assert_eq!(
+                collapsed(handler(client, name)),
+                format!("{name} = {{ {} }}", action(visible))
+            );
+        }
+        assert!(out.contains("IfExists( this.tps_obj_seen, {}, () { this.tps_obj_vis = 1; } );"));
+    }
+
+    #[test]
+    fn child_icon_keys_win_and_client_icon_keys_count() {
+        let root = WAYPOINT_TEXT.replace("\ticon = 9\n", "\ticon = 9\n\tstart_hidden = true\n");
+        let child_path = "metadata/miscellaneousobjects/monolithshown.ot";
+        let child = "version 3\nextends \"Metadata/MiscellaneousObjects/Monolith\"\n\nMinimapIcon\n{\n\tstart_hidden = false\n}\n";
+        let flagged_path = "metadata/miscellaneousobjects/monolithflagged.ot";
+        let flagged = "version 3\nextends \"Metadata/MiscellaneousObjects/Monolith\"\n\nclient\n{\n\tMinimapIcon\n\t{\n\t\thide_flag = Done\n\t}\n}\n";
+        let plan = plan_for(
+            &[
+                (WAYPOINT, &root),
+                (child_path, child),
+                (flagged_path, flagged),
+            ],
+            &[ObjectKind::Essences],
+            &ObjectIconStyle::DEFAULT,
+        );
+        let seen = |visible: u8| {
+            format!("IfExists( this.tps_obj_seen, {{}}, () {{ this.tps_obj_vis = {visible}; }} );")
+        };
+        assert!(patched(&plan, WAYPOINT, &root).contains(&seen(0)));
+        assert!(patched(&plan, child_path, child).contains(&seen(1)));
+        let out = patched(&plan, flagged_path, flagged);
+        assert!(out.contains(&seen(0)), "{out}");
+        assert!(
+            out.contains("IfQuestFlagSet( player, Done, () { this.tps_obj_flag = 1; }, () {} );"),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn subtypes_with_their_own_construction_or_two_parents_get_the_marker() {
+        let breach = "metadata/miscellaneousobjects/breach/breachobject.ot";
+        let root = "version 3\nextends \"nothing\"\n\nBaseEvents\n{\n}\n\nTransitionable\n{\n}\n\nMinimapIcon\n{\n\ticon = 4\n}\n";
+        let own_path = "metadata/miscellaneousobjects/breach/breachown.ot";
+        let own = "version 3\nextends \"Metadata/MiscellaneousObjects/Breach/BreachObject\"\n\nclient\n{\n\tBaseEvents\n\t{\n\t\ton_construction_complete = { Foo(); }\n\t}\n}\n";
+        let mixin_path = "metadata/misc/mixin.ot";
+        let mixin = "version 3\nextends \"nothing\"\n";
+        let mixed_path = "metadata/misc/mixedbreach.ot";
+        let mixed = "version 3\nextends \"Metadata/Misc/Mixin\"\nextends \"Metadata/MiscellaneousObjects/Breach/BreachObject\"\n";
+        let plan = plan_for(
+            &[
+                (breach, root),
+                (own_path, own),
+                (mixin_path, mixin),
+                (mixed_path, mixed),
+            ],
+            &[ObjectKind::Breaches],
+            &ObjectIconStyle::DEFAULT,
+        );
+        let construction = collapsed(handler(
+            &patched(&plan, own_path, own),
+            "on_construction_complete",
+        ));
+        assert!(
+            construction.contains("this.tps_obj_ready = 1;"),
+            "{construction}"
+        );
+        assert!(
+            construction.ends_with("Call( tps_obj_sync ); Foo(); }"),
+            "{construction}"
+        );
+        let out = patched(&plan, mixed_path, mixed);
+        let hide = "this.tps_obj_seen = 1; this.tps_obj_vis = 0; Call( tps_obj_sync );";
+        for name in ["on_transition", "create_transitioned"] {
+            assert_eq!(
+                collapsed(handler(&out, name)),
+                format!("{name} = {{ {hide} }}"),
+                "{out}"
+            );
+        }
+    }
+
     #[test]
     fn commented_out_settings_are_ignored() {
         let path = "metadata/quest/unrelated.ot";
@@ -2636,6 +3134,7 @@ mod tests {
             assert!(is_inactive(name), "{name}");
         }
         assert!(is_inactive("RitualRuneFinished"));
+        assert!(is_inactive("BreachNotActive"));
         assert!(!is_inactive("Checkpoint"));
     }
 }
