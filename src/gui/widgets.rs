@@ -152,14 +152,25 @@ pub fn nav_item(ui: &mut egui::Ui, title: &str, count: usize, active: bool) -> e
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
-/// A group name with the sidebar's count badge, lit on hover so its hover text is found.
-pub fn summary_row(ui: &mut egui::Ui, title: &str, count: usize) -> egui::Response {
-    let (rect, response) =
-        ui.allocate_exact_size(egui::vec2(ui.available_width(), 32.0), egui::Sense::hover());
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, title));
+/// A group name with the sidebar's count badge. It lights up on hover and takes keyboard
+/// focus, so its details can be shown either way.
+pub fn summary_row(
+    ui: &mut egui::Ui,
+    title: &str,
+    count: usize,
+    accessible: impl Fn() -> String,
+) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), 32.0),
+        egui::Sense::focusable_noninteractive(),
+    );
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, accessible()));
     let painter = ui.painter();
-    if response.hovered() {
+    if response.hovered() || response.has_focus() {
         painter.rect_filled(rect, 6.0, palette::BG_ELEVATED);
+    }
+    if response.has_focus() {
+        focus_ring(painter, rect, 6.0);
     }
     painter.text(
         rect.left_center() + egui::vec2(12.0, 0.0),

@@ -1099,10 +1099,9 @@ fn draw_modals(app: &mut GuiApp, ctx: &egui::Context) {
 /// The settings Apply writes, counted per sidebar group, with the names in each row's hover text.
 fn draw_apply_summary(app: &GuiApp, ui: &mut egui::Ui) {
     let (selected, options) = (&app.selected_patches, &app.options);
-    let total: usize = GROUPS
-        .iter()
-        .map(|group| settings::group_on_count(group, selected, options))
-        .sum();
+    let counts: [usize; GROUPS.len()] =
+        std::array::from_fn(|index| settings::group_on_count(&GROUPS[index], selected, options));
+    let total: usize = counts.iter().sum();
     ui.label(theme::heading_text(&apply_heading(total)));
     ui.add_space(6.0);
     ui.label(egui::RichText::new("The game files are backed up first.").color(palette::TEXT_MUTED));
@@ -1114,16 +1113,33 @@ fn draw_apply_summary(app: &GuiApp, ui: &mut egui::Ui) {
         .inner_margin(4)
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
-            for group in GROUPS {
-                let count = settings::group_on_count(group, selected, options);
+            for (group, &count) in GROUPS.iter().zip(&counts) {
                 if count == 0 {
                     continue;
                 }
-                widgets::summary_row(ui, group.title, count).on_hover_ui(|ui| {
-                    for setting in settings::group_on_settings(group, selected, options) {
-                        ui.label(setting.title());
+                let names =
+                    || settings::group_on_settings(group, selected, options).map(Setting::title);
+                let accessible = || {
+                    let mut text = format!("{}, {count}:", group.title);
+                    for name in names() {
+                        text.push(' ');
+                        text.push_str(name);
+                        text.push(',');
                     }
-                });
+                    text.pop();
+                    text
+                };
+                let list = |ui: &mut egui::Ui| {
+                    for name in names() {
+                        ui.label(name);
+                    }
+                };
+                let response = widgets::summary_row(ui, group.title, count, accessible);
+                if response.has_focus() {
+                    response.show_tooltip_ui(list);
+                } else {
+                    response.on_hover_ui(list);
+                }
             }
         });
 }

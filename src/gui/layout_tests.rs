@@ -293,15 +293,40 @@ fn apply_confirm_lists_a_group_on_hover() {
     );
     harness.get_by_label("Apply 3 settings?");
     assert!(harness.query_by_label("Zoom out farther").is_none());
-    let row = harness
-        .get_all_by_label("Map and camera")
-        .max_by(|a, b| a.rect().left().total_cmp(&b.rect().left()))
-        .unwrap();
-    assert!(row.rect().left() > rect(&harness, "Cancel").left() - 200.0);
+    let row = harness.get(by().label_contains("Map and camera, 2: Zoom out farther"));
     row.hover();
     harness.run_steps(40);
     harness.get_by_label("Zoom out farther");
     harness.get_by_label("Reveal the minimap");
+}
+
+#[test]
+fn apply_confirm_rows_show_every_group_to_keyboard_and_screen_readers() {
+    let mut harness = harness(
+        GuiApp {
+            selected_patches: all_patches().iter().map(|patch| patch.id).collect(),
+            confirm_apply: true,
+            ..app()
+        },
+        MIN,
+    );
+    harness.get_by_label("Apply 19 settings?");
+    for (title, count, first) in [
+        ("See clearly", 4, "Remove fog and weather"),
+        ("Fewer effects", 2, "Reduce skill and monster effects"),
+        ("More FPS", 4, "Remove shadows"),
+        ("Map and camera", 5, "Zoom out farther"),
+        ("Items and UI", 3, "Color mod text"),
+        ("Sound", 1, "Mute all effect sounds"),
+    ] {
+        harness.get(by().label_contains(&format!("{title}, {count}: {first}")));
+    }
+    harness
+        .get(by().label_contains("Map and camera, 5: Zoom out farther, Reveal the minimap"))
+        .focus();
+    harness.run_steps(4);
+    harness.get_by_label("Mark objects on the minimap");
+    harness.get_by_label("Remove Atlas fog");
 }
 
 #[test]
