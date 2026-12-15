@@ -1753,9 +1753,12 @@ mod tests {
 
     /// The first `name = { ... }` handler in `text`, braces included.
     fn handler<'t>(text: &'t str, name: &str) -> &'t str {
-        let start = text
-            .find(&format!("{name} ="))
-            .unwrap_or_else(|| panic!("no {name}"));
+        block(text, &format!("{name} ="))
+    }
+
+    /// The first `{ ... }` block after `head` in `text`, from `head` on.
+    fn block<'t>(text: &'t str, head: &str) -> &'t str {
+        let start = text.find(head).unwrap_or_else(|| panic!("no {head}"));
         let open = start + text[start..].find('{').unwrap();
         let mut depth = 0;
         for (i, byte) in text[open..].bytes().enumerate() {
@@ -1770,7 +1773,7 @@ mod tests {
                 _ => {}
             }
         }
-        panic!("{name} never closes");
+        panic!("{head} never closes");
     }
 
     fn assert_cleans_up(text: &str) {
@@ -1792,8 +1795,8 @@ mod tests {
             "this.tps_obj_show = 1;",
             "If( this.tps_obj_vis == 0, () { this.tps_obj_show = 0; } );",
             "If( this.tps_obj_flag == 1, () { this.tps_obj_show = 0; } );",
-            "this.tps_obj.ShowMinimapIcon();",
-            "IfExists( this.tps_obj, () { this.tps_obj.HideMinimapIcon(); } );",
+            "If( this.tps_obj_show == 1, ()",
+            "If( this.tps_obj_show == 0, ()",
         ];
         let mut from = 0;
         for step in steps {
@@ -1801,7 +1804,24 @@ mod tests {
                 .find(step)
                 .unwrap_or_else(|| panic!("{step} missing or out of order in {sync}"));
             from += at + step.len();
+            assert_eq!(sync.matches(step).count(), 1, "{step}");
         }
+        let shown = block(sync, "If( this.tps_obj_show == 1, ()");
+        assert!(shown.contains("this.tps_obj.ShowMinimapIcon();"), "{shown}");
+        assert!(!shown.contains("HideMinimapIcon"), "{shown}");
+        let hidden = block(sync, "If( this.tps_obj_show == 0, ()");
+        assert!(
+            hidden.contains("IfExists( this.tps_obj, () { this.tps_obj.HideMinimapIcon(); } );"),
+            "{hidden}"
+        );
+        assert!(!hidden.contains("ShowMinimapIcon"), "{hidden}");
+    }
+
+    /// Each poll clears the last result before checking the flags again.
+    fn assert_polls_fresh(poll: &str, first_check: &str) {
+        let reset = poll.find("this.tps_obj_flag = 0;").expect("flag reset");
+        let check = poll.find(first_check).expect("flag check");
+        assert!(reset < check, "{poll}");
     }
 
     /// A `MinimapIcons` table with these row ids, as the game stores it.
@@ -2124,6 +2144,7 @@ mod tests {
             )
             .expect("next poll");
         assert!(check < sync && sync < again, "{poll}");
+        assert_polls_fresh(poll, "IfQuestFlagSet( player, Used,");
         assert_cleans_up(&out);
         assert_syncs(&out);
 
@@ -2307,6 +2328,7 @@ mod tests {
         assert!(poll.contains(
             "IfLeagueQuestFlagSet( player, Open, () {}, () { this.tps_obj_flag = 1; } );"
         ));
+        assert_polls_fresh(poll, "IfLeagueQuestFlagSet( player, Open,");
         assert!(poll.contains(
             "IfLeagueQuestFlagSet( player, Closed, () { this.tps_obj_flag = 1; }, () {} );"
         ));
