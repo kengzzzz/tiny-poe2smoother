@@ -14,7 +14,7 @@ pub(super) const MONSTER_PATH: &str = "metadata/monsters/monster.ot";
 
 /// The client handlers the marker code runs from, and the call each one makes. A monster type
 /// that writes one of these itself replaces the one in `monster.ot`, so it gets the call too.
-const HOOKS: [(&str, &str, &str); 7] = [
+const HOOKS: [(&str, &str, &str); 8] = [
     (
         "BaseEvents",
         "on_construction_complete",
@@ -23,6 +23,7 @@ const HOOKS: [(&str, &str, &str); 7] = [
     ("BaseEvents", "on_delete", "Call( tps_icon_clear );"),
     ("Life", "on_death", "Call( tps_icon_clear );"),
     ("Life", "on_spawned_dead", "Call( tps_icon_clear );"),
+    ("Life", "on_revive", "Call( tps_icon_start );"),
     ("Positioned", "on_position_set", "Call( tps_icon_move );"),
     ("Positioned", "on_movement_started", "Call( tps_icon_go );"),
     (
@@ -33,6 +34,8 @@ const HOOKS: [(&str, &str, &str); 7] = [
 ];
 
 /// The bit of `HOOKS` this client handler is, or 0.
+const _: () = assert!(HOOKS.len() <= u8::BITS as usize);
+
 pub(super) fn monster_hook_bit(component: &str, handler: &str) -> u8 {
     HOOKS
         .iter()
@@ -398,6 +401,7 @@ client
 	{
 		on_death = { Call( tps_icon_clear ); }
 		on_spawned_dead = { Call( tps_icon_clear ); }
+		on_revive = { Call( tps_icon_start ); }
 	}
 
 	StateMachine
@@ -604,7 +608,7 @@ mod tests {
         let expected = [
             "client {",
             "BaseEvents { on_construction_complete = { Call( tps_icon_start ); } on_delete = { Call( tps_icon_clear ); } }",
-            "Life { on_death = { Call( tps_icon_clear ); } on_spawned_dead = { Call( tps_icon_clear ); } }",
+            "Life { on_death = { Call( tps_icon_clear ); } on_spawned_dead = { Call( tps_icon_clear ); } on_revive = { Call( tps_icon_start ); } }",
             "StateMachine { define_state = \"tps_icon_moving\" define_state = \"tps_icon_follow\" on_timer_tps_icon_follow = { IfState( tps_icon_moving, 1, () { IfExists( this.tps_icon, () { this.tps_icon.SetLocation( this.GetLocation(), 1 ); StartStateTimer( tps_icon_follow, 0.05 ); } ); } ); } }",
             "Positioned { on_position_set = { Call( tps_icon_move ); } on_movement_started = { Call( tps_icon_go ); } on_movement_finished = { Call( tps_icon_stop ); } }",
             "Functions {",
@@ -638,11 +642,12 @@ mod tests {
             );
         }
         assert_eq!(monster_hook_bit("Life", "on_death"), 1 << 2);
-        assert_eq!(monster_hook_bit("Life", "on_revive"), 0);
+        assert_eq!(monster_hook_bit("Life", "on_revive"), 1 << 4);
+        assert_eq!(monster_hook_bit("Life", "on_low_life"), 0);
         assert_eq!(monster_hook_bit("BaseEvents", "on_death"), 0);
     }
 
-    const CHILD: &str = "version 3\r\nextends \"Metadata/Monsters/Monster\"\r\n\r\nLife\r\n{\r\n\ton_death = { ServerOnly(); }\r\n}\r\n\r\nclient\r\n{\r\n\tBaseEvents\r\n\t{\r\n\t\ton_construction_complete = { Foo(); }\r\n\t}\r\n\tLife\r\n\t{\r\n\t\ton_death = \"Bar();\"\r\n\t\ton_revive = { Baz(); }\r\n\t}\r\n\tPositioned\r\n\t{\r\n\t\ton_movement_started = { Walk(); }\r\n\t}\r\n}\r\n";
+    const CHILD: &str = "version 3\r\nextends \"Metadata/Monsters/Monster\"\r\n\r\nLife\r\n{\r\n\ton_death = { ServerOnly(); }\r\n}\r\n\r\nclient\r\n{\r\n\tBaseEvents\r\n\t{\r\n\t\ton_construction_complete = { Foo(); }\r\n\t}\r\n\tLife\r\n\t{\r\n\t\ton_death = \"Bar();\"\r\n\t\ton_revive = { Baz(); }\r\n\t\ton_low_life = { Low(); }\r\n\t}\r\n\tPositioned\r\n\t{\r\n\t\ton_movement_started = { Walk(); }\r\n\t}\r\n}\r\n";
 
     fn templates() -> Templates {
         Templates::from_texts(&[
@@ -686,6 +691,7 @@ mod tests {
         files.sort_unstable();
         let child = monster_hook_bit("BaseEvents", "on_construction_complete")
             | monster_hook_bit("Life", "on_death")
+            | monster_hook_bit("Life", "on_revive")
             | monster_hook_bit("Positioned", "on_movement_started");
         let deep = monster_hook_bit("BaseEvents", "on_delete");
         assert_eq!(
@@ -733,7 +739,11 @@ mod tests {
             text.contains("on_movement_started = { Call( tps_icon_go ); Walk(); }"),
             "{text}"
         );
-        assert!(text.contains("on_revive = { Baz(); }"), "{text}");
+        assert!(
+            text.contains("on_revive = { Call( tps_icon_start ); Baz(); }"),
+            "{text}"
+        );
+        assert!(text.contains("on_low_life = { Low(); }"), "{text}");
         assert!(text.starts_with("version 3 extends \"Metadata/Monsters/Monster\" Life { on_death = { ServerOnly(); } }"), "{text}");
         for missing in [
             "on_delete",
@@ -744,7 +754,7 @@ mod tests {
         ] {
             assert!(!text.contains(missing), "{missing} was added: {text}");
         }
-        assert_eq!(text.matches("tps_icon").count(), 3);
+        assert_eq!(text.matches("tps_icon").count(), 4);
         assert_eq!(run(&once, &[Rarity::Rare]), once);
         assert_eq!(run(&input, &[]), input);
 
