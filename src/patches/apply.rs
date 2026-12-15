@@ -3,8 +3,11 @@ use super::color_mods::ColorMatcher;
 use super::effect_dependencies::resolve_full_effect_dependencies;
 use super::effect_skills::EffectsFilter;
 use super::monster_effects::resolve_full_monster_effect_paths;
+use super::monster_icons::{MonsterPlan, plan_monster_icons, wants_monster_icons};
 use super::mtx_effects::kept_mtx_paths;
-use super::object_icons::{ObjectPlan, plan_object_icons};
+use super::object_icons::{
+    ObjectPlan, Templates, load_templates, plan_object_icons, wants_object_icons,
+};
 use super::targeting::{
     effects_targets_path, exact_patch_targets, patch_applies_path, patch_targets_path,
 };
@@ -42,20 +45,34 @@ pub fn compute_patch_set(
         let dependencies = resolve_full_effect_dependencies(store, index, filter)?;
         filter.protect_paths(dependencies);
     }
-    let objects = if patches.contains(&PatchId::ObjectIcons) {
-        Some(plan_object_icons(
-            store,
-            index,
-            &params.options,
-            &params.object_icons,
-        )?)
-    } else {
-        None
+    let wants_objects = patches.contains(&PatchId::ObjectIcons);
+    let wants_monsters = patches.contains(&PatchId::MonsterIcons);
+    let (objects, monsters) = {
+        let templates = if (wants_objects && wants_object_icons(&params.options))
+            || (wants_monsters && wants_monster_icons(&params.options))
+        {
+            load_templates(store, index)?
+        } else {
+            Templates::default()
+        };
+        (
+            wants_objects.then(|| {
+                plan_object_icons(
+                    store,
+                    index,
+                    &templates,
+                    &params.options,
+                    &params.object_icons,
+                )
+            }),
+            wants_monsters.then(|| plan_monster_icons(&templates, &params.options)),
+        )
     };
     let ctx = TransformCtx {
         zoom: params.zoom,
         minimap: &params.minimap,
         monster_icons: &params.monster_icons,
+        monsters: monsters.as_ref(),
         objects: objects.as_ref(),
         options: &params.options,
         color: color_matcher.as_ref(),
@@ -64,6 +81,7 @@ pub fn compute_patch_set(
     let targets = Filters {
         effects: effects_filter.as_ref(),
         objects: objects.as_ref(),
+        monsters: monsters.as_ref(),
     };
     let candidates = collect_patch_targets(index, &patches, targets)?;
     let candidates = dedup_candidates(candidates);
@@ -94,6 +112,7 @@ pub fn compute_patch_set(
 struct Filters<'a> {
     effects: Option<&'a EffectsFilter>,
     objects: Option<&'a ObjectPlan>,
+    monsters: Option<&'a MonsterPlan>,
 }
 
 #[cfg(test)]
@@ -102,6 +121,7 @@ impl<'a> Filters<'a> {
         Self {
             effects: Some(filter),
             objects: None,
+            monsters: None,
         }
     }
 }
@@ -112,11 +132,18 @@ fn collect_patch_targets(
     filters: Filters<'_>,
 ) -> Result<Vec<(String, BundleFile)>> {
     let patches = unique_patches(patches);
-    let Filters { effects, objects } = filters;
+    let Filters {
+        effects,
+        objects,
+        monsters,
+    } = filters;
     // Full folders are never read.
     let targets_path = |patch: PatchId, path: &str| match patch {
         PatchId::ObjectIcons => {
             patch_targets_path(patch, path) && objects.is_some_and(|plan| plan.targets(path))
+        }
+        PatchId::MonsterIcons => {
+            patch_targets_path(patch, path) && monsters.is_some_and(|plan| plan.targets(path))
         }
         PatchId::Effects => effects_targets_path(path, effects),
         PatchId::Particles => {

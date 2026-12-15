@@ -1,6 +1,6 @@
 use super::catalog::{PatchId, PatchOptions};
 use super::datc64::{parse_table, utf16le_string_at};
-use super::monster_icons::{IconColor, IconShape, IconSize, MARKER, MarkerIcon};
+use super::monster_icons::{IconColor, IconShape, IconSize, MARKER, MarkerIcon, monster_hook_bit};
 use super::targeting::is_template;
 use super::text::{decode_utf16, encode_utf16_bom};
 use crate::bundle::{BundleFile, BundleIndex, BundleStore};
@@ -427,6 +427,8 @@ struct Template {
     /// Its own client handlers the patch may add to. A child's handler replaces the one it
     /// inherits, so adding one means copying what it replaces.
     handlers: Vec<OwnHandler>,
+    /// Bits of the monster marker handlers its own client part writes.
+    monster_hooks: u8,
 }
 
 #[derive(Debug)]
@@ -453,23 +455,36 @@ impl Template {
 }
 
 /// Reads every template once to find the marked objects and their subtypes.
+pub(super) fn wants_object_icons(options: &PatchOptions) -> bool {
+    ObjectKind::ALL
+        .into_iter()
+        .any(|kind| options.enabled(PatchId::ObjectIcons, kind.key()))
+}
+
 pub(super) fn plan_object_icons(
     store: &BundleStore,
     index: &BundleIndex,
+    templates: &Templates,
     options: &PatchOptions,
     style: &ObjectIconStyle,
-) -> Result<ObjectPlan> {
+) -> ObjectPlan {
     crate::timing!("plan_object_icons");
-    if !ObjectKind::ALL
-        .into_iter()
-        .any(|kind| options.enabled(PatchId::ObjectIcons, kind.key()))
-    {
-        return Ok(ObjectPlan::default());
+    if !wants_object_icons(options) {
+        return ObjectPlan::default();
     }
     let icons = store
         .read_file(index, ICON_TABLE_PATH)
         .map(|bytes| IconTable::parse(&bytes))
         .unwrap_or_default();
+    build_plan(&templates.0, &icons, options, style)
+}
+
+/// Every `metadata/*.ot` template, read once for both marker patches.
+#[derive(Debug, Default)]
+pub(super) struct Templates(HashMap<String, Template>);
+
+pub(super) fn load_templates(store: &BundleStore, index: &BundleIndex) -> Result<Templates> {
+    crate::timing!("load_templates");
     let entries = index.matching_paths_by(is_template);
     let files: Vec<BundleFile> = entries.iter().map(|entry| entry.file).collect();
     let scanned = store.visit_files_batch(index, &files, |i, bytes| {
@@ -477,12 +492,54 @@ pub(super) fn plan_object_icons(
             .ok()
             .and_then(|text| scan_template(&entries[i].path, &text)))
     })?;
-    let templates: HashMap<String, Template> = scanned
-        .into_iter()
-        .flatten()
-        .map(|template| (template.path.to_ascii_lowercase(), template))
-        .collect();
-    Ok(build_plan(&templates, &icons, options, style))
+    Ok(Templates(
+        scanned
+            .into_iter()
+            .flatten()
+            .map(|template| (template.path.to_ascii_lowercase(), template))
+            .collect(),
+    ))
+}
+
+impl Templates {
+    /// Templates that extend `root` at any depth, with the monster marker handlers each one
+    /// writes itself.
+    pub(super) fn descendants(&self, root: &str) -> Vec<(&str, u8)> {
+        let mut children: HashMap<&str, Vec<(&str, &Template)>> = HashMap::new();
+        for (key, template) in &self.0 {
+            for parent in &template.parents {
+                children
+                    .entry(parent.as_str())
+                    .or_default()
+                    .push((key.as_str(), template));
+            }
+        }
+        let mut seen = HashSet::from([root]);
+        let mut queue = vec![root];
+        let mut out = Vec::new();
+        while let Some(key) = queue.pop() {
+            for &(child_key, child) in children.get(key).into_iter().flatten() {
+                if seen.insert(child_key) {
+                    queue.push(child_key);
+                    out.push((child.path.as_str(), child.monster_hooks));
+                }
+            }
+        }
+        out
+    }
+}
+
+#[cfg(test)]
+impl Templates {
+    pub(super) fn from_texts(files: &[(&str, &str)]) -> Self {
+        Self(
+            files
+                .iter()
+                .filter_map(|(path, text)| scan_template(path, text))
+                .map(|template| (template.path.to_ascii_lowercase(), template))
+                .collect(),
+        )
+    }
 }
 
 /// The `MinimapIcons` row ids, so numbered icons can be named.
@@ -1327,11 +1384,12 @@ fn scan_template(path: &str, text: &str) -> Option<Template> {
         parents: parent_paths(text, &mask),
         ..Template::default()
     };
-    let mut client = None;
+    // A template may split its client part over several `client` blocks.
+    let mut clients = Vec::new();
     for block in top {
         let name = &text[block.name.clone()];
         if name == "client" {
-            client.get_or_insert(block);
+            clients.push(block);
             continue;
         }
         if name.is_empty() {
@@ -1353,7 +1411,7 @@ fn scan_template(path: &str, text: &str) -> Option<Template> {
         }
         template.components.push(name.to_string());
     }
-    if let Some(client) = client {
+    for client in clients {
         for call in calls(text, &mask, client.inner()) {
             template.has_calls = true;
             if let CallKind::Set(icon) = call.kind {
@@ -1370,6 +1428,7 @@ fn scan_template(path: &str, text: &str) -> Option<Template> {
                 continue;
             }
             for (name, body) in handlers(text, &mask, &component)? {
+                template.monster_hooks |= monster_hook_bit(component_name, name);
                 if is_hook_key(component_name, name) {
                     template.handlers.push(OwnHandler {
                         component: component_name.to_string(),
@@ -1659,11 +1718,21 @@ fn closing_paren(bytes: &[u8], mask: &[bool], open: usize) -> Option<usize> {
 fn mirror_calls(text: &str, hide_on_set: &[String]) -> Option<String> {
     let mask = code_mask(text);
     let top = blocks(text, &mask, 0..text.len())?;
-    let client = top
-        .into_iter()
-        .find(|block| &text[block.name.clone()] == "client")?;
+    let mut found: Vec<Call<'_>> = top
+        .iter()
+        .filter(|block| &text[block.name.clone()] == "client")
+        .flat_map(|client| calls(text, &mask, client.inner()))
+        .collect();
+    if found.is_empty()
+        && !top
+            .iter()
+            .any(|block| &text[block.name.clone()] == "client")
+    {
+        return None;
+    }
+    found.sort_by_key(|call| call.end);
     let mut out = text.to_string();
-    for call in calls(text, &mask, client.inner()).into_iter().rev() {
+    for call in found.into_iter().rev() {
         let code = match call.kind {
             CallKind::Hide => action_code(Action::Hide),
             CallKind::Show => action_code(Action::Show),
@@ -1701,48 +1770,113 @@ fn insert_code(text: &str, insert: &Insert) -> Option<String> {
             handler_block()
         )
     };
-    let Some(client) = top
+    let clients: Vec<&Block> = top
         .iter()
-        .find(|block| &text[block.name.clone()] == "client")
-    else {
+        .filter(|block| &text[block.name.clone()] == "client")
+        .collect();
+    let Some(&client) = clients.first() else {
         let mut out = text.trim_end_matches(['\r', '\n']).to_string();
         out.push_str("\r\n\r\nclient\r\n{\r\n");
         out.push_str(&component_block());
         out.push_str("}\r\n");
         return Some(out);
     };
-    let components: Vec<Block> = blocks(text, &mask, client.inner())?
-        .into_iter()
-        .filter(|block| &text[block.name.clone()] == insert.component)
-        .collect();
+    let mut components: Vec<Block> = Vec::new();
+    for client in &clients {
+        components.extend(
+            blocks(text, &mask, client.inner())?
+                .into_iter()
+                .filter(|block| &text[block.name.clone()] == insert.component),
+        );
+    }
     // A component written twice may hold the handler in a later block.
     let found = components.iter().find_map(|component| {
         find_handler(text, &mask, component, insert.handler).map(|slot| (component, slot))
     });
-    let (at, add) = match (components.first(), found) {
-        (None, _) => (client.open + 1, component_block()),
-        (Some(component), None) => (component.open + 1, handler_block()),
-        (Some(_), Some((_, slot))) => match slot {
-            Slot::Block(handler) => (handler.open + 1, indent(&insert.code, 3)),
-            Slot::Quoted(code) => {
-                // `name = "code"` becomes a block that starts with the insert.
-                let mut out = String::with_capacity(text.len() + insert.code.len() + 32);
-                out.push_str(text[..code.start - 1].trim_end());
-                out.push_str("\r\n\t\t{\r\n");
-                out.push_str(&indent(&insert.code, 3));
-                out.push_str(&indent(text[code.clone()].trim(), 3));
-                out.push_str("\t\t}");
-                out.push_str(&text[code.end + 1..]);
-                return Some(out);
-            }
-        },
-    };
+    Some(match (components.first(), found) {
+        (None, _) => splice(text, client.open + 1, &component_block()),
+        (Some(component), None) => splice(text, component.open + 1, &handler_block()),
+        (Some(_), Some((_, slot))) => insert_into_slot(text, &slot, &insert.code),
+    })
+}
+
+fn insert_into_slot(text: &str, slot: &Slot, code: &str) -> String {
+    match slot {
+        Slot::Block(handler) => splice(text, handler.open + 1, &indent(code, 3)),
+        Slot::Quoted(quoted) => {
+            // `name = "code"` becomes a block that starts with the insert.
+            let mut out = String::with_capacity(text.len() + code.len() + 32);
+            out.push_str(text[..quoted.start - 1].trim_end());
+            out.push_str("\r\n\t\t{\r\n");
+            out.push_str(&indent(code, 3));
+            out.push_str(&indent(text[quoted.clone()].trim(), 3));
+            out.push_str("\t\t}");
+            out.push_str(&text[quoted.end + 1..]);
+            out
+        }
+    }
+}
+
+fn splice(text: &str, at: usize, add: &str) -> String {
     let mut out = String::with_capacity(text.len() + add.len() + 2);
     out.push_str(&text[..at]);
     out.push_str("\r\n");
     out.push_str(add.trim_end_matches(['\r', '\n']));
     out.push_str(&text[at..]);
-    Some(out)
+    out
+}
+
+/// Adds each `(component, handler, code)` to the start of every copy of that client handler
+/// the text already has. It never adds a handler, because a new one would replace the one
+/// the template inherits. Which copy the game runs when there are several is unknown.
+pub(super) fn add_to_own_handlers(
+    text: &str,
+    calls: &[(&'static str, &'static str, &'static str)],
+) -> Option<String> {
+    if !balanced(text) {
+        return None;
+    }
+    let mut out = text.to_string();
+    for &(component, handler, code) in calls {
+        let mut slots = client_handler_slots(&out, component, handler)?;
+        slots.sort_by_key(|slot| match slot {
+            Slot::Block(block) => block.open,
+            Slot::Quoted(range) => range.start,
+        });
+        for slot in slots.iter().rev() {
+            out = insert_into_slot(&out, slot, code);
+        }
+    }
+    balanced(&out).then_some(out)
+}
+
+/// Every copy of a client handler, over all `client` blocks and repeated components.
+fn client_handler_slots(text: &str, component: &str, handler: &str) -> Option<Vec<Slot>> {
+    let mask = code_mask(text);
+    let mut slots = Vec::new();
+    for client in blocks(text, &mask, 0..text.len())?
+        .iter()
+        .filter(|block| &text[block.name.clone()] == "client")
+    {
+        for found in blocks(text, &mask, client.inner())?
+            .iter()
+            .filter(|block| &text[block.name.clone()] == component)
+        {
+            slots.extend(
+                blocks(text, &mask, found.inner())?
+                    .into_iter()
+                    .filter(|block| &text[block.name.clone()] == handler)
+                    .map(Slot::Block),
+            );
+            slots.extend(
+                quoted_handlers(text, &mask, found.inner())
+                    .into_iter()
+                    .filter(|(name, _)| *name == handler)
+                    .map(|(_, range)| Slot::Quoted(range)),
+            );
+        }
+    }
+    Some(slots)
 }
 
 fn indent(code: &str, tabs: usize) -> String {
@@ -2391,6 +2525,31 @@ mod tests {
         );
         assert!(handler(&out, "on_transition").contains(hide));
         assert!(handler(&out, "on_untransition").contains(show));
+    }
+
+    #[test]
+    fn every_client_block_is_read_and_edited() {
+        let input = WAYPOINT_TEXT.replace(
+            "\tRender\n\t{\n\t}\n}\n",
+            "\tRender\n\t{\n\t}\n}\n\nclient\n{\n\tBaseEvents\n\t{\n\t\ton_delete = { Gone(); }\n\t}\n\tStateMachine\n\t{\n\t\ton_state_off_1 = { HideMinimapIcon(); }\n\t}\n}\n",
+        );
+        let plan = plan_for(
+            &[(WAYPOINT, &input)],
+            &[ObjectKind::Essences],
+            &ObjectIconStyle::DEFAULT,
+        );
+        let out = patched(&plan, WAYPOINT, &input);
+        assert_eq!(out.matches("on_delete =").count(), 1, "{out}");
+        let delete = handler(&out, "on_delete");
+        assert!(
+            delete.contains("this.tps_obj_poll_on = 0;") && delete.contains("Gone();"),
+            "{delete}"
+        );
+        assert!(
+            out.contains("HideMinimapIcon(); this.tps_obj_seen = 1; this.tps_obj_vis = 0;"),
+            "{out}"
+        );
+        assert!(balanced(&out));
     }
 
     #[test]

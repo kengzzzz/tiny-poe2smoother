@@ -3,7 +3,7 @@ use super::client_strings::compact_mod_lines;
 use super::color_mods::ColorMatcher;
 use super::effect_skills::{EffectLevel, EffectsFilter};
 use super::minimap::{MinimapStyle, recolor, reveal_floor};
-use super::monster_icons::{MonsterIconStyle, monster_icons};
+use super::monster_icons::{MonsterIconStyle, MonsterPlan, monster_icons};
 use super::object_icons::{ObjectPlan, object_icons};
 use super::targeting::{
     EFFECT_PROTECTED_PREFIXES, PARTICLE_PROTECTED_PREFIXES, ends_with_path_ci,
@@ -77,6 +77,8 @@ pub(super) struct TransformCtx<'a> {
     pub zoom: f64,
     pub minimap: &'a MinimapStyle,
     pub monster_icons: &'a MonsterIconStyle,
+    /// `None` when monster icons aren't selected.
+    pub monsters: Option<&'a MonsterPlan>,
     /// `None` when object icons aren't selected.
     pub objects: Option<&'a ObjectPlan>,
     pub options: &'a PatchOptions,
@@ -91,6 +93,7 @@ impl Default for TransformCtx<'_> {
             zoom: 2.4,
             minimap: &MinimapStyle::DEFAULT,
             monster_icons: &MonsterIconStyle::DEFAULT,
+            monsters: None,
             objects: None,
             options: &DEFAULT_OPTIONS,
             color: None,
@@ -150,7 +153,9 @@ pub(super) fn transform(
         }
         PatchId::CompactModLines => compact_mod_lines(bytes, ctx.options),
         PatchId::MonsterHpBar => monster_hp_bar(bytes),
-        PatchId::MonsterIcons => monster_icons(bytes, ctx.options, ctx.monster_icons),
+        PatchId::MonsterIcons => {
+            monster_icons(path, bytes, ctx.options, ctx.monster_icons, ctx.monsters)
+        }
         PatchId::ObjectIcons => object_icons(path, bytes, ctx.objects),
         PatchId::BlackScreen => black_screen(bytes),
     }
