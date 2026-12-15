@@ -10,8 +10,8 @@ use egui_kittest::kittest::{Queryable, by};
 use tiny_poe2smoother::app::{AppStatus, PatchState};
 use tiny_poe2smoother::install::InstallLayout;
 use tiny_poe2smoother::patches::{
-    EffectLevel, EffectSkillCatalogEntry, IconColor, IconShape, IconSize, MinimapStyle,
-    MtxCatalogEntry, ObjectIconStyle, PatchId, all_patches,
+    EffectLevel, EffectSkillCatalogEntry, IconColor, IconShape, IconSize, MarkerIcon, MinimapStyle,
+    MtxCatalogEntry, ObjectIconStyle, ObjectKind, PatchId, all_patches,
 };
 
 use super::settings::GROUPS;
@@ -613,6 +613,61 @@ fn object_icons_open() -> GuiApp {
     let mut app = monster_icons_open();
     app.selected_patches.insert(PatchId::ObjectIcons);
     app
+}
+
+#[test]
+fn each_object_icon_button_edits_only_its_own_kind() {
+    for (kind, button) in [
+        (ObjectKind::Checkpoints, "Checkpoints icon"),
+        (ObjectKind::Waypoints, "Waypoints icon"),
+        (ObjectKind::Exits, "Exits icon"),
+        (ObjectKind::Essences, "Essences icon"),
+        (ObjectKind::Strongboxes, "Strongboxes icon"),
+        (ObjectKind::Shrines, "Shrines icon"),
+        (ObjectKind::Breaches, "Breaches icon"),
+        (ObjectKind::Abyss, "Abyss icon"),
+        (ObjectKind::Expedition, "Expedition icon"),
+        (ObjectKind::Delirium, "Delirium icon"),
+        (ObjectKind::Ritual, "Ritual icon"),
+        (ObjectKind::Quest, "Quest objects icon"),
+    ] {
+        let mut harness = harness(object_icons_open(), DEFAULT);
+        harness.get_by_label(button).click();
+        harness.run_steps(4);
+        let shape = if ObjectIconStyle::DEFAULT.get(kind).shape == IconShape::Moon {
+            IconShape::Kite
+        } else {
+            IconShape::Moon
+        };
+        harness.get_by_label(shape.name()).click();
+        harness.run_steps(2);
+        let style = harness.state().object_icons;
+        for other in ObjectKind::ALL {
+            let expected = if other == kind {
+                MarkerIcon {
+                    shape,
+                    ..*ObjectIconStyle::DEFAULT.get(other)
+                }
+            } else {
+                *ObjectIconStyle::DEFAULT.get(other)
+            };
+            assert_eq!(*style.get(other), expected, "{button} changed {other:?}");
+        }
+    }
+}
+
+#[test]
+fn object_icon_picker_closes_when_the_patch_turns_off() {
+    let mut harness = harness(object_icons_open(), DEFAULT);
+    harness.get_by_label("Ritual icon").click();
+    harness.run_steps(4);
+    assert!(harness.query_by_label("Kite").is_some());
+    harness
+        .state_mut()
+        .selected_patches
+        .remove(&PatchId::ObjectIcons);
+    harness.run_steps(4);
+    assert!(harness.query_by_label("Kite").is_none());
 }
 
 #[test]

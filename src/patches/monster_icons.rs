@@ -441,6 +441,20 @@ mod tests {
         assert!(!text.replace("\r\n", "").contains('\n'));
         assert!(text.contains(&format!("SpawnObject( '{MARKER}' )")));
         assert!(text.ends_with("}\r\n"));
+        for handler in ["on_delete", "on_death", "on_spawned_dead"] {
+            assert!(
+                text.contains(&format!("{handler} = {{ Call( tps_icon_clear ); }}")),
+                "{handler}"
+            );
+        }
+        let clear = &text[text.find("tps_icon_clear =").unwrap()..];
+        for step in [
+            "this.tps_icon.HideMinimapIcon();",
+            "this.tps_icon.Delete();",
+            "this.tps_icon = null;",
+        ] {
+            assert!(clear.contains(step), "{step}");
+        }
     }
 
     #[test]

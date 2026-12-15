@@ -1751,6 +1751,56 @@ mod tests {
         decode_utf16(&out).unwrap()
     }
 
+    /// The first `name = { ... }` handler in `text`, braces included.
+    fn handler<'t>(text: &'t str, name: &str) -> &'t str {
+        let start = text
+            .find(&format!("{name} ="))
+            .unwrap_or_else(|| panic!("no {name}"));
+        let open = start + text[start..].find('{').unwrap();
+        let mut depth = 0;
+        for (i, byte) in text[open..].bytes().enumerate() {
+            match byte {
+                b'{' => depth += 1,
+                b'}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return &text[start..=open + i];
+                    }
+                }
+                _ => {}
+            }
+        }
+        panic!("{name} never closes");
+    }
+
+    fn assert_cleans_up(text: &str) {
+        let delete = handler(text, "on_delete");
+        for step in [
+            "this.tps_obj_poll_on = 0;",
+            "this.tps_obj.HideMinimapIcon();",
+            "this.tps_obj.Delete();",
+            "this.tps_obj = null;",
+        ] {
+            assert!(delete.contains(step), "{step} missing from {delete}");
+        }
+    }
+
+    /// A `MinimapIcons` table with these row ids, as the game stores it.
+    fn icon_table(names: &[&str]) -> Vec<u8> {
+        let mut rows = Vec::new();
+        let mut heap = vec![0xBB; 8];
+        for name in names {
+            rows.extend_from_slice(&(heap.len() as u64).to_le_bytes());
+            rows.extend_from_slice(&[0; 8]);
+            heap.extend(name.encode_utf16().flat_map(u16::to_le_bytes));
+            heap.extend_from_slice(&[0; 4]);
+        }
+        let mut bytes = u32::try_from(names.len()).unwrap().to_le_bytes().to_vec();
+        bytes.extend(rows);
+        bytes.extend(heap);
+        bytes
+    }
+
     /// An essence monolith.
     const WAYPOINT: &str = "metadata/miscellaneousobjects/monolith.ot";
     const WAYPOINT_TEXT: &str = "version 3\nextends \"nothing\"\n\nBaseEvents\n{\n}\n\nMinimapIcon\n{\n\ticon = 9\n}\n\nclient\n{\n\tRender\n\t{\n\t}\n}\n";
@@ -1825,7 +1875,7 @@ mod tests {
             "If( this.tps_obj_icon == 0, () { this.tps_obj.SetMinimapIcon( LootFilterSmallPurpleHexagon ); } );"
         ));
         assert!(text.contains("on_construction_complete =\r\n\t\t{\r\n\t\t\tIfExists( this.tps_obj_seen, {}, () { this.tps_obj_vis = 1; } );"));
-        assert!(text.contains(&format!("on_delete =\r\n\t\t{{\r\n\t\t\t{CLEAR}")));
+        assert_cleans_up(&text);
         assert!(balanced(&text));
         assert!(!text.replace("\r\n", "").contains('\n'));
 
@@ -1990,21 +2040,25 @@ mod tests {
         let mixin = "version 3\nextends \"nothing\"\n\nclient\n{\n\tBaseEvents\n\t{\n\t\ton_construction_complete = { Bar(); }\n\t}\n}\n";
         let mixed_path = "metadata/misc/mixed.ot";
         let mixed = "version 3\nextends \"Metadata/Misc/Mixin\"\nextends \"Metadata/MiscellaneousObjects/Monolith\"\n\nclient\n{\n\tStateMachine\n\t{\n\t\ton_state_off_1 = { HideMinimapIcon(); }\n\t}\n}\n";
+        let root = WAYPOINT_TEXT.replace(
+            "\tRender\n\t{\n\t}\n",
+            "\tBaseEvents\n\t{\n\t\ton_construction_complete = { Baz(); SetMinimapIcon( Row3Inactive ); }\n\t}\n",
+        );
         let plan = plan_for(
-            &[
-                (WAYPOINT, WAYPOINT_TEXT),
-                (mixin_path, mixin),
-                (mixed_path, mixed),
-            ],
+            &[(WAYPOINT, &root), (mixin_path, mixin), (mixed_path, mixed)],
             &[ObjectKind::Essences],
             &ObjectIconStyle::DEFAULT,
         );
         assert!(!plan.targets(mixin_path));
         let text = patched(&plan, mixed_path, mixed);
         assert!(text.contains("HideMinimapIcon(); this.tps_obj_seen = 1; this.tps_obj_vis = 0;"));
-        let start = text.find("on_construction_complete").unwrap();
-        assert!(text[start..].contains("this.tps_obj_ready = 1;"));
-        assert!(text[start..].contains("Bar();"));
+        let construction = handler(&text, "on_construction_complete");
+        assert!(construction.contains("this.tps_obj_ready = 1;"));
+        assert_eq!(construction.matches("Bar();").count(), 1);
+        assert_eq!(construction.matches("Baz();").count(), 1);
+        assert!(construction.contains(
+            "SetMinimapIcon( Row3Inactive ); this.tps_obj_seen = 1; this.tps_obj_vis = 0;"
+        ));
     }
 
     #[test]
@@ -2046,8 +2100,9 @@ mod tests {
         assert!(poll.contains(
             "Delay( 2.0, { If( this.tps_obj_poll_on == 1, () { Call( tps_obj_poll ); } ); } );"
         ));
-        assert!(out.contains(&format!("on_delete =\r\n\t\t{{\r\n\t\t\t{CLEAR}")));
-        assert!(CLEAR.starts_with("this.tps_obj_poll_on = 0;"));
+        assert_cleans_up(&out);
+        let sync = handler(&out, "tps_obj_sync");
+        assert!(sync.contains("If( this.tps_obj_flag == 1, () { this.tps_obj_show = 0; } );"));
 
         let plain = plan_for(
             &[(WAYPOINT, WAYPOINT_TEXT)],
@@ -2064,7 +2119,7 @@ mod tests {
         let quest_path = "metadata/chests/questchest.ot";
         let quest = "version 3\nextends \"Metadata/Chests/Chest\"\n\nMinimapIcon\n{\n\ticon = QuestObject\n}\n";
         let box_path = "metadata/chests/lutebox.ot";
-        let lute = "version 3\nextends \"Metadata/Chests/QuestChest\"\n\nStateMachine\n{\n\tper_player_quest_flag_state_open_1 = \"Delivered\"\n\tper_player_quest_flag_state_openused_1 = \"Used\"\n\tper_player_quest_flag_state_opened_1 = \"Used\"\n}\n";
+        let lute = "version 3\nextends \"Metadata/Chests/QuestChest\"\n\nMinimapIcon\n{\n\thide_flag = Held\n}\n\nStateMachine\n{\n\tper_player_quest_flag_state_open_1 = \"Delivered\"\n\tper_player_quest_flag_state_openused_1 = \"Used\"\n\tper_player_quest_flag_state_opened_1 = \"Used\"\n\tper_player_quest_flag_state_questitemheldhide_1 = \"Held\"\n\tper_player_quest_flag_state_questdonehide_1 = \"Done\"\n}\n";
         let plan = plan_for(
             &[(chest_path, chest), (quest_path, quest), (box_path, lute)],
             &[ObjectKind::Quest],
@@ -2077,7 +2132,7 @@ mod tests {
             )
         );
         let out = patched(&plan, box_path, lute);
-        for flag in ["Delivered", "Used"] {
+        for flag in ["Delivered", "Used", "Held", "Done"] {
             let check = format!(
                 "IfQuestFlagSet( player, {flag}, () {{ this.tps_obj_flag = 1; }}, () {{}} );"
             );
@@ -2121,6 +2176,113 @@ mod tests {
             "on_state_open_1 =\r\n\t\t{\r\n\t\t\tFoo();\r\n\t\t\tBar( 'x' );\r\n\t\t}\r\n\t}"
         ));
         assert!(balanced(&out));
+    }
+
+    #[test]
+    fn numbered_icons_are_named_through_the_icon_table() {
+        let icons = IconTable::parse(&icon_table(&[
+            "",
+            "QuestObject",
+            "RitualRune",
+            "ThingInactive",
+        ]));
+        assert_eq!(
+            icons.names,
+            ["", "QuestObject", "RitualRune", "ThingInactive"]
+        );
+        let quest = "metadata/quest/numbered.ot";
+        let quest_text = "version 3\nextends \"nothing\"\n\nBaseEvents\n{\n}\n\nMinimapIcon\n{\n\ticon = 1\n}\n\nclient\n{\n\tStateMachine\n\t{\n\t\ton_state_done_1 = { SetMinimapIcon( 3 ); }\n\t}\n}\n";
+        let altar = "metadata/terrain/leagues/ritual/numbered.ot";
+        let altar_text =
+            "version 3\nextends \"nothing\"\n\nBaseEvents\n{\n}\n\nMinimapIcon\n{\n\ticon = 2\n}\n";
+        let templates: HashMap<String, Template> = [(quest, quest_text), (altar, altar_text)]
+            .iter()
+            .map(|(path, text)| template(path, text))
+            .collect();
+        let plan = build_plan(
+            &templates,
+            &icons,
+            &options(&[ObjectKind::Quest, ObjectKind::Ritual]),
+            &ObjectIconStyle::DEFAULT,
+        );
+        assert!(plan.targets(quest) && plan.targets(altar));
+        let out = patched(&plan, quest, quest_text);
+        assert!(out.contains("SetMinimapIcon( 3 ); this.tps_obj_seen = 1; this.tps_obj_vis = 0;"));
+        assert!(
+            patched(&plan, altar, altar_text)
+                .contains("SetMinimapIcon( LootFilterSmallRedCircle )")
+        );
+    }
+
+    #[test]
+    fn delirium_shards_start_hidden_and_follow_the_fog() {
+        let shard = "metadata/miscellaneousobjects/delirium/deliriumshardboss.ot";
+        let text = "version 3\nextends \"nothing\"\n\nBaseEvents\n{\n}\n\nStateMachine\n{\n}\n\nMinimapIcon\n{\n\ticon = 1\n}\n";
+        let plan = plan_for(
+            &[(shard, text)],
+            &[ObjectKind::Delirium],
+            &ObjectIconStyle::DEFAULT,
+        );
+        let out = patched(&plan, shard, text);
+        let config = handler(&out, "on_construction_complete");
+        assert!(
+            config.contains("IfExists( this.tps_obj_seen, {}, () { this.tps_obj_vis = 0; } );")
+        );
+        let show = "this.tps_obj_seen = 1; this.tps_obj_vis = 1;";
+        let hide = "this.tps_obj_seen = 1; this.tps_obj_vis = 0;";
+        for state in ["on_state_visible_1", "create_state_visible_1"] {
+            let body = handler(&out, state);
+            assert!(body.contains("IfState( detonate, 0, () {"), "{body}");
+            assert!(
+                body.find(show).unwrap() < body.find(hide).unwrap(),
+                "{body}"
+            );
+        }
+        for state in ["on_state_detonate_1", "create_state_detonate_1"] {
+            assert!(handler(&out, state).contains(hide), "{state}");
+        }
+    }
+
+    #[test]
+    fn transition_keys_and_league_flags_drive_the_marker() {
+        let quest = "metadata/quest/portal.ot";
+        let shown = "version 3\nextends \"nothing\"\n\nBaseEvents\n{\n}\n\nTransitionable\n{\n}\n\nMinimapIcon\n{\n\ticon = QuestObject\n\tshow_on_transition = true\n\tshow_league_flag = Open\n\thide_league_flag = Closed\n}\n";
+        let plan = plan_for(
+            &[(quest, shown)],
+            &[ObjectKind::Quest],
+            &ObjectIconStyle::DEFAULT,
+        );
+        let out = patched(&plan, quest, shown);
+        let show = "this.tps_obj_seen = 1; this.tps_obj_vis = 1;";
+        let hide = "this.tps_obj_seen = 1; this.tps_obj_vis = 0;";
+        assert!(
+            handler(&out, "on_construction_complete")
+                .contains("IfExists( this.tps_obj_seen, {}, () { this.tps_obj_vis = 0; } );")
+        );
+        assert!(handler(&out, "on_transition").contains(show));
+        assert!(handler(&out, "create_transitioned").contains(show));
+        assert!(handler(&out, "on_untransition").contains(hide));
+        let poll = handler(&out, "tps_obj_poll");
+        assert!(poll.contains(
+            "IfLeagueQuestFlagSet( player, Open, () {}, () { this.tps_obj_flag = 1; } );"
+        ));
+        assert!(poll.contains(
+            "IfLeagueQuestFlagSet( player, Closed, () { this.tps_obj_flag = 1; }, () {} );"
+        ));
+
+        let hidden = shown.replace("show_on_transition", "hide_on_transition");
+        let plan = plan_for(
+            &[(quest, &hidden)],
+            &[ObjectKind::Quest],
+            &ObjectIconStyle::DEFAULT,
+        );
+        let out = patched(&plan, quest, &hidden);
+        assert!(
+            handler(&out, "on_construction_complete")
+                .contains("IfExists( this.tps_obj_seen, {}, () { this.tps_obj_vis = 1; } );")
+        );
+        assert!(handler(&out, "on_transition").contains(hide));
+        assert!(handler(&out, "on_untransition").contains(show));
     }
 
     #[test]

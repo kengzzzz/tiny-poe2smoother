@@ -2387,14 +2387,34 @@ mod tests {
 
     #[test]
     fn prefs_with_the_removed_game_icon_choice_still_load() {
+        let mut prefs = GuiPrefs {
+            selected_patches: vec!["monster-icons".to_string(), "object-icons".to_string()],
+            ..GuiPrefs::default()
+        };
+        prefs.monster_icons.rare = MarkerIcon {
+            size: IconSize::Small,
+            color: IconColor::Cyan,
+            shape: IconShape::Moon,
+        };
+        prefs.object_icons.ritual = MarkerIcon {
+            size: IconSize::Medium,
+            color: IconColor::Green,
+            shape: IconShape::Kite,
+        };
         let mut storage = TestStorage::default();
-        eframe::set_value(&mut storage, PREFS_KEY, &GuiPrefs::default());
+        eframe::set_value(&mut storage, PREFS_KEY, &prefs);
         let saved = storage.values.get_mut(PREFS_KEY).unwrap();
-        assert!(saved.contains("rare:(size:Large"));
-        *saved = saved.replace("rare:(size:Large", "rare:(game:true,size:Large");
+        for look in ["rare:(size:Small", "ritual:(size:Medium"] {
+            assert!(saved.contains(look), "{look}");
+            let (name, rest) = look.split_once(":(").unwrap();
+            *saved = saved.replace(look, &format!("{name}:(game:true,{rest}"));
+        }
+        assert_eq!(saved.matches("game:true").count(), 2);
 
-        let prefs = eframe::get_value::<GuiPrefs>(&storage, PREFS_KEY).unwrap();
-        assert_eq!(prefs.monster_icons.rare, MonsterIconStyle::DEFAULT.rare);
+        let loaded = eframe::get_value::<GuiPrefs>(&storage, PREFS_KEY).unwrap();
+        let request = GuiApp::from_prefs(loaded).patch_request().unwrap();
+        assert_eq!(request.params.monster_icons, prefs.monster_icons);
+        assert_eq!(request.params.object_icons, prefs.object_icons);
     }
 
     #[test]
