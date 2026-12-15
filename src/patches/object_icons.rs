@@ -1420,16 +1420,54 @@ fn parent_paths(text: &str, mask: &[bool]) -> Vec<String> {
 
 /// `key = value` lines of a block, values without quotes or a trailing comment.
 fn block_keys(body: &str) -> Vec<(String, String)> {
-    body.lines()
+    without_comments(body)
+        .lines()
         .filter_map(|line| {
             let (key, value) = line.split_once('=')?;
             let key = key.trim();
-            let value = value.split("//").next().unwrap_or_default();
             let value = value.trim().trim_matches('"').trim();
-            (!key.is_empty() && !key.starts_with("//"))
-                .then(|| (key.to_string(), value.to_string()))
+            (!key.is_empty()).then(|| (key.to_string(), value.to_string()))
         })
         .collect()
+}
+
+/// `text` with every comment outside quotes blanked, keeping its line breaks.
+fn without_comments(text: &str) -> String {
+    let mut bytes = text.as_bytes().to_vec();
+    let mut quote = None;
+    let mut i = 0;
+    while i < bytes.len() {
+        let byte = bytes[i];
+        if let Some(open) = quote {
+            if byte == open {
+                quote = None;
+            }
+            i += 1;
+            continue;
+        }
+        let end = match (byte, bytes.get(i + 1)) {
+            (b'"' | b'\'', _) => {
+                quote = Some(byte);
+                i += 1;
+                continue;
+            }
+            (b'/', Some(b'/')) => text[i..].find('\n').map_or(bytes.len(), |at| i + at),
+            (b'/', Some(b'*')) => text[i + 2..]
+                .find("*/")
+                .map_or(bytes.len(), |at| i + at + 4),
+            _ => {
+                i += 1;
+                continue;
+            }
+        };
+        for blank in &mut bytes[i..end] {
+            if !matches!(*blank, b'\n' | b'\r') {
+                *blank = b' ';
+            }
+        }
+        i = end;
+    }
+    String::from_utf8(bytes).unwrap_or_default()
 }
 
 /// Where a handler's code sits: a `{ }` block or the inside of `"..."`.
@@ -2353,6 +2391,33 @@ mod tests {
         );
         assert!(handler(&out, "on_transition").contains(hide));
         assert!(handler(&out, "on_untransition").contains(show));
+    }
+
+    #[test]
+    fn commented_out_settings_are_ignored() {
+        let path = "metadata/quest/unrelated.ot";
+        let text = "version 3\nextends \"nothing\"\n\nBaseEvents\n{\n}\n\nMinimapIcon\n{\n\ticon = OtherIcon\n\t/*\n\ticon = QuestObject\n\t*/\n}\n";
+        let plan = plan_for(
+            &[(path, text)],
+            &[ObjectKind::Quest],
+            &ObjectIconStyle::DEFAULT,
+        );
+        assert!(!plan.targets(path));
+
+        let quest = "metadata/quest/corpse.ot";
+        let text = "version 3\nextends \"nothing\"\n\nBaseEvents\n{\n}\n\nMinimapIcon\n{\n\ticon = QuestObject /* was Other */\n\t/* hide_flag = Old */ hide_flag = \"New // flag\" // don't use \"Old\"\n}\n\nStateMachine\n{\n\t/*\n\tper_player_quest_flag_state_open_1 = \"Gone\"\n\t*/\n}\n";
+        let plan = plan_for(
+            &[(quest, text)],
+            &[ObjectKind::Quest],
+            &ObjectIconStyle::DEFAULT,
+        );
+        let out = patched(&plan, quest, text);
+        let poll = handler(&out, "tps_obj_poll");
+        assert!(
+            poll.contains("IfQuestFlagSet( player, 'New // flag',"),
+            "{poll}"
+        );
+        assert!(!poll.contains("Old") && !poll.contains("Gone"), "{poll}");
     }
 
     #[test]
