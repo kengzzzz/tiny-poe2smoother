@@ -955,7 +955,10 @@ impl<'a> Planner<'a> {
             }
             let hide_on_set = set_args
                 .into_iter()
-                .filter(|arg| is_inactive(self.icon_name(arg)))
+                .filter(|arg| {
+                    let name = self.icon_name(arg);
+                    is_inactive(name) || (node.kind == ObjectKind::Quest && !is_quest_icon(name))
+                })
                 .map(str::to_string)
                 .collect();
             if inserts.is_empty() && !mirror {
@@ -1060,6 +1063,13 @@ fn icon_code(icons: &mut Vec<String>, name: &str) -> usize {
     }
     icons.push(name.to_string());
     icons.len() - 1
+}
+
+/// A quest object that switches to another icon, like a read book's story glyph, is done.
+fn is_quest_icon(name: &str) -> bool {
+    ICON_KINDS
+        .iter()
+        .any(|&(icon, kind)| kind == ObjectKind::Quest && icon.eq_ignore_ascii_case(name))
 }
 
 /// Greyed out or finished icons, which the marker drops instead of copying.
@@ -3084,6 +3094,42 @@ mod tests {
                 "{out}"
             );
         }
+    }
+
+    #[test]
+    fn a_quest_object_that_drops_its_quest_icon_drops_the_marker() {
+        let path = "metadata/quest/book.ot";
+        let text = "version 3\nextends \"nothing\"\n\nBaseEvents\n{\n}\n\nMinimapIcon\n{\n\ticon = QuestObject\n}\n\nclient\n{\n\tStateMachine\n\t{\n\t\ton_state_read_1 = { SetMinimapIcon( StoryGlyph ); }\n\t\ton_state_read_0 = { SetMinimapIcon( QuestObject ); }\n\t}\n}\n";
+        let plan = plan_for(
+            &[(path, text)],
+            &[ObjectKind::Quest],
+            &ObjectIconStyle::DEFAULT,
+        );
+        let out = collapsed(&patched(&plan, path, text));
+        let hide = "this.tps_obj_seen = 1; this.tps_obj_vis = 0; Call( tps_obj_sync );";
+        assert!(
+            out.contains(&format!(
+                "on_state_read_1 = {{ SetMinimapIcon( StoryGlyph ); {hide} }}"
+            )),
+            "{out}"
+        );
+        assert!(
+            out.contains("on_state_read_0 = { SetMinimapIcon( QuestObject ); }"),
+            "{out}"
+        );
+
+        let ritual = text
+            .replace("QuestObject", "RitualRune")
+            .replace("StoryGlyph", "Other");
+        let plan = plan_for(
+            &[(path, &ritual)],
+            &[ObjectKind::Ritual],
+            &ObjectIconStyle::DEFAULT,
+        );
+        assert!(
+            collapsed(&patched(&plan, path, &ritual))
+                .contains("on_state_read_1 = { SetMinimapIcon( Other ); }")
+        );
     }
 
     #[test]
