@@ -3,13 +3,14 @@ use super::compression::{
     visit_bundle_slices, visit_bundle_slices_from,
 };
 use super::ggpk::{
-    GgpkArchive, GgpkFileSpan, GgpkPatchPlan, GgpkPdirEntry, GgpkPdirRecord, ggpk_file_at,
-    ggpk_file_record, ggpk_find_file, ggpk_find_pdir, ggpk_name_hash, ggpk_pdir_at,
-    ggpk_pdir_record, ggpk_records_freed, ggpk_tail_in_use, is_generated_bundle,
+    GgpkArchive, GgpkFileSpan, GgpkIndexIdentity, GgpkPatchPlan, GgpkPdirEntry, GgpkPdirRecord,
+    ggpk_file_at, ggpk_file_record, ggpk_find_file, ggpk_find_pdir, ggpk_index_identity,
+    ggpk_name_hash, ggpk_pdir_at, ggpk_pdir_record, ggpk_record_bytes, ggpk_records_freed,
+    ggpk_tail_in_use, is_generated_bundle,
 };
 use super::hashing::hash_fnv1a;
 use super::index::{BundleFile, BundleIndex, PathList};
-use crate::backup::GgpkBackupMeta;
+use crate::backup::{GgpkBackupMeta, GgpkFoldersMeta};
 use crate::install::{InstallLayout, detect_install_layout, normalized_game_dir};
 use anyhow::{Context, Result, anyhow, bail};
 use byteorder::{LittleEndian, ReadBytesExt, WriteBytesExt};
@@ -22,6 +23,13 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::thread::JoinHandle;
 use std::time::{Duration, SystemTime};
 
+#[derive(Debug)]
+pub struct GgpkRestoreTarget {
+    /// Without paths.
+    pub original_index: BundleIndex,
+    pub live_bundles2_offset: u64,
+}
+
 #[derive(Clone)]
 pub struct BundleStore {
     pub game_dir: PathBuf,
@@ -30,6 +38,7 @@ pub struct BundleStore {
     pub layout: InstallLayout,
     pub(super) content_path: PathBuf,
     ggpk: Option<Arc<GgpkArchive>>,
+    index_identity: Option<GgpkIndexIdentity>,
     cache_source: String,
     cache_dir: PathBuf,
 }
@@ -54,6 +63,13 @@ const CACHE_MAGIC: &[u8; 4] = b"2SI7";
 const CACHE_MIGRATION_MARKER: &str = "index-cache-v3.migrated";
 
 static SHARED_INDEX: Mutex<Option<(CacheKey, Weak<BundleIndex>)>> = Mutex::new(None);
+
+#[cfg(test)]
+thread_local! {
+    /// Lets a test change Content.ggpk between a check and the recheck before our write.
+    pub(crate) static BEFORE_RECHECK: std::cell::Cell<Option<fn(&std::path::Path)>> =
+        const { std::cell::Cell::new(None) };
+}
 
 fn shared_index() -> MutexGuard<'static, Option<(CacheKey, Weak<BundleIndex>)>> {
     SHARED_INDEX.lock().unwrap_or_else(PoisonError::into_inner)
@@ -437,7 +453,7 @@ impl BundleStore {
         Self::new_with_cache_dir(game_dir.into(), default_cache_dir())
     }
 
-    fn new_with_cache_dir(game_dir: PathBuf, cache_dir: PathBuf) -> Self {
+    pub(crate) fn new_with_cache_dir(game_dir: PathBuf, cache_dir: PathBuf) -> Self {
         let bundles_dir = game_dir.join("Bundles2");
         let index_path = bundles_dir.join("_.index.bin");
         let content_path = game_dir.join("Content.ggpk");
@@ -455,6 +471,7 @@ impl BundleStore {
             layout,
             content_path,
             ggpk,
+            index_identity: None,
             cache_source,
             cache_dir,
         }
@@ -590,7 +607,15 @@ impl BundleStore {
     /// game index.
     pub fn open_index(&mut self) -> Result<BundleIndex> {
         let source_key = self.refresh_source_snapshot()?;
+        self.capture_index_identity();
         self.rebuild_index(source_key.as_ref())
+    }
+
+    fn capture_index_identity(&mut self) {
+        self.index_identity = self
+            .ggpk
+            .as_deref()
+            .and_then(|ggpk| ggpk_index_identity(ggpk).ok());
     }
 
     fn rebuild_index(&self, source_key: Option<&CacheKey>) -> Result<BundleIndex> {
@@ -828,60 +853,110 @@ impl BundleStore {
         index_bytes: &[u8],
     ) -> Result<GgpkPatchPlan> {
         let ggpk = self.ggpk()?;
-        let bundles2 = ggpk_find_pdir(ggpk, "Bundles2")?.ok_or_else(|| {
-            anyhow!(
-                "Bundles2 directory not found in {}",
-                self.content_path.display()
-            )
-        })?;
-        let bundles2_offset_pos = bundles2.parent_offset_pos.ok_or_else(|| {
-            anyhow!(
-                "Bundles2 has no parent pointer in {}",
-                self.content_path.display()
-            )
-        })?;
-        if custom_bundle_name.contains('/') || custom_bundle_name.contains('\\') {
-            bail!("standalone custom bundle name must be flat: {custom_bundle_name}");
-        }
+        let content = self.content_path.display();
+        let bundles2 = ggpk_find_pdir(ggpk, "Bundles2")?
+            .ok_or_else(|| anyhow!("Bundles2 directory not found in {content}"))?;
+        let bundles2_offset_pos = bundles2
+            .parent_offset_pos
+            .ok_or_else(|| anyhow!("Bundles2 has no parent pointer in {content}"))?;
+        let custom_file_name = custom_bundle_name
+            .strip_prefix("Folders/")
+            .filter(|name| !name.contains('/') && !name.contains('\\'))
+            .map(|name| format!("{name}.bundle.bin"))
+            .ok_or_else(|| {
+                anyhow!("standalone custom bundle must sit in Folders: {custom_bundle_name}")
+            })?;
+        let child = |name: &str| {
+            bundles2
+                .entries
+                .iter()
+                .find(|entry| entry.name.eq_ignore_ascii_case(name))
+                .map(|entry| entry.offset)
+                .ok_or_else(|| anyhow!("Bundles2/{name} is missing from {content}"))
+        };
+        let index_offset = child("_.index.bin")?;
+        let folders_offset = child("Folders")?;
+        let folders = ggpk_pdir_at(ggpk, folders_offset)?
+            .ok_or_else(|| anyhow!("Bundles2/Folders is not a directory in {content}"))?;
 
-        let appended_start = fs::metadata(&self.content_path)?.len();
-        let index_record = ggpk_file_record("_.index.bin", index_bytes, ggpk.use_utf32())?;
-        let custom_file_name = format!("{custom_bundle_name}.bundle.bin");
-        let custom_record =
-            ggpk_file_record(&custom_file_name, custom_bundle_bytes, ggpk.use_utf32())?;
-        let index_offset = appended_start;
-        let custom_offset = index_offset + u64::try_from(index_record.len())?;
-        let new_bundles2_offset = custom_offset + u64::try_from(custom_record.len())?;
-
-        let mut entries = bundles2.entries.clone();
-        // Another tool may have kept our old bundle entry.
-        entries.retain(|entry| !is_generated_bundle(&entry.name));
-        let mut replaced_index = false;
-        for entry in &mut entries {
-            if entry.name.eq_ignore_ascii_case("_.index.bin") {
-                entry.offset = index_offset;
-                replaced_index = true;
-            }
-        }
-        if !replaced_index {
+        let identity = self
+            .index_identity
+            .context("the game index must be read before patching")?;
+        let index_header = usize::try_from(index_offset)
+            .ok()
+            .and_then(|start| ggpk.mmap.get(start..start.checked_add(44)?));
+        if (bundles2_offset_pos, bundles2.offset, index_offset)
+            != (
+                identity.bundles2_offset_pos,
+                identity.bundles2_offset,
+                identity.index_offset,
+            )
+            || index_header != Some(identity.index_header.as_slice())
+        {
             bail!(
-                "Bundles2/_.index.bin is missing from {}",
-                self.content_path.display()
+                "game data changed after the bundle index was read. \
+                 Wait for the standalone launcher to finish updating, then retry"
             );
         }
-        entries.push(GgpkPdirEntry {
-            name: custom_file_name.clone(),
+        let record_bytes = |offset: u64| {
+            ggpk_record_bytes(ggpk, offset)
+                .map(<[u8]>::to_vec)
+                .ok_or_else(|| anyhow!("GGPK record at {offset} is outside {content}"))
+        };
+        let unchanged = vec![
+            (
+                bundles2_offset_pos,
+                identity.bundles2_offset.to_le_bytes().to_vec(),
+            ),
+            (identity.index_offset, identity.index_header.to_vec()),
+            (bundles2.offset, record_bytes(bundles2.offset)?),
+            (folders_offset, record_bytes(folders_offset)?),
+        ];
+        let original_index_digest: [u8; 32] = identity.index_header[12..44]
+            .try_into()
+            .expect("32-byte digest");
+
+        let appended_start = fs::metadata(&self.content_path)?.len();
+        let utf32 = ggpk.use_utf32();
+        let mut index_record = ggpk_file_record("_.index.bin", index_bytes, utf32)?;
+        // The launcher downloads the index again when its stored digest differs from the server's.
+        index_record[12..44].copy_from_slice(&original_index_digest);
+        let custom_record = ggpk_file_record(&custom_file_name, custom_bundle_bytes, utf32)?;
+        let new_index_offset = appended_start;
+        let custom_offset = new_index_offset + u64::try_from(index_record.len())?;
+        let new_folders_offset = custom_offset + u64::try_from(custom_record.len())?;
+
+        let mut folder_entries = folders.entries;
+        folder_entries.retain(|entry| !is_generated_bundle(&entry.name));
+        folder_entries.push(GgpkPdirEntry {
             name_hash: ggpk_name_hash(&custom_file_name),
+            name: custom_file_name,
             offset: custom_offset,
         });
+        folder_entries.sort_by_key(|entry| entry.name_hash);
+        let new_folders = ggpk_pdir_record(&folders.name, &folders.digest, &folder_entries, utf32)?;
+        let new_bundles2_offset = new_folders_offset + u64::try_from(new_folders.len())?;
+
+        let mut entries = bundles2.entries;
+        // The flat layout of older versions, or another tool, may have kept our old bundle entry.
+        entries.retain(|entry| !is_generated_bundle(&entry.name));
+        for entry in &mut entries {
+            if entry.name.eq_ignore_ascii_case("_.index.bin") {
+                entry.offset = new_index_offset;
+            } else if entry.name.eq_ignore_ascii_case("Folders") {
+                entry.offset = new_folders_offset;
+            }
+        }
         entries.sort_by_key(|entry| entry.name_hash);
+        let new_bundles2 = ggpk_pdir_record(&bundles2.name, &bundles2.digest, &entries, utf32)?;
 
-        let new_bundles2 =
-            ggpk_pdir_record(&bundles2.name, &bundles2.digest, &entries, ggpk.use_utf32())?;
-
-        let mut append_bytes = Vec::new();
+        let mut append_bytes = Vec::with_capacity(
+            index_record.len() + custom_record.len() + new_folders.len() + new_bundles2.len(),
+        );
         append_bytes.extend_from_slice(&index_record);
+        drop(index_record);
         append_bytes.extend_from_slice(&custom_record);
+        append_bytes.extend_from_slice(&new_folders);
         append_bytes.extend_from_slice(&new_bundles2);
         let appended_end = appended_start + u64::try_from(append_bytes.len())?;
 
@@ -891,9 +966,17 @@ impl BundleStore {
                 original_bundles2_offset: bundles2.offset,
                 appended_start,
                 appended_end,
+                folders: Some(GgpkFoldersMeta {
+                    original_folders_offset: folders_offset,
+                    original_folders_digest: folders.digest,
+                    original_index_digest,
+                    index_hash: hash_fnv1a(index_bytes),
+                    bundle_hash: hash_fnv1a(custom_bundle_bytes),
+                }),
             },
             append_bytes,
             new_bundles2_offset,
+            unchanged,
         })
     }
 
@@ -903,8 +986,7 @@ impl BundleStore {
             .write(true)
             .open(&self.content_path)
             .with_context(|| format!("failed to open {}", self.content_path.display()))?;
-        let current_len = file.metadata()?.len();
-        if current_len != plan.backup.appended_start {
+        if file.metadata()?.len() != plan.backup.appended_start || !plan_holds(&mut file, plan) {
             bail!(
                 "{} changed while preparing patch. Verify game files and retry",
                 self.content_path.display()
@@ -926,6 +1008,18 @@ impl BundleStore {
             }
             return Err(err.into());
         }
+        #[cfg(test)]
+        if let Some(hook) = BEFORE_RECHECK.take() {
+            hook(&self.game_dir);
+        }
+        // A writer may have changed these or appended in our range, so the trim decides any cut.
+        if !plan_holds(&mut file, plan) {
+            self.ggpk = None;
+            bail!(
+                "{} changed while patching. Verify game files and retry",
+                self.content_path.display()
+            );
+        }
 
         file.seek(SeekFrom::Start(plan.backup.bundles2_offset_pos))?;
         file.write_u64::<LittleEndian>(plan.new_bundles2_offset)?;
@@ -934,13 +1028,21 @@ impl BundleStore {
         Ok(())
     }
 
-    pub fn restore_ggpk_backup(&mut self, meta: GgpkBackupMeta) -> Result<()> {
+    pub fn restore_ggpk_backup(
+        &mut self,
+        meta: GgpkBackupMeta,
+        live_bundles2_offset: u64,
+    ) -> Result<()> {
         self.ggpk = None;
         let mut file = fs::OpenOptions::new()
             .read(true)
             .write(true)
             .open(&self.content_path)
             .with_context(|| format!("failed to open {}", self.content_path.display()))?;
+        file.seek(SeekFrom::Start(meta.bundles2_offset_pos))?;
+        if file.read_u64::<LittleEndian>()? != live_bundles2_offset {
+            bail!("Bundles2 changed after it was checked. Retry Restore");
+        }
         file.seek(SeekFrom::Start(meta.bundles2_offset_pos))?;
         file.write_u64::<LittleEndian>(meta.original_bundles2_offset)?;
         file.flush()?;
@@ -963,8 +1065,8 @@ impl BundleStore {
         check().unwrap_or(false)
     }
 
-    /// The original index without paths. Fails if Content.ggpk changed after Apply.
-    pub fn ggpk_restore_target(&self, meta: GgpkBackupMeta) -> Result<BundleIndex> {
+    /// Fails if Content.ggpk changed after Apply.
+    pub fn ggpk_restore_target(&self, meta: GgpkBackupMeta) -> Result<GgpkRestoreTarget> {
         let ggpk = self.ggpk()?;
         let live = ggpk_find_pdir(ggpk, "Bundles2")?.context("Bundles2 directory not found")?;
         if live.parent_offset_pos != Some(meta.bundles2_offset_pos)
@@ -976,39 +1078,39 @@ impl BundleStore {
         let original = ggpk_pdir_at(ggpk, meta.original_bundles2_offset)?
             .filter(|pdir| pdir.name == live.name && pdir.digest == live.digest)
             .context("the original Bundles2 directory is gone")?;
-        // Some tools change entries without updating digests.
-        let others = |pdir: &GgpkPdirRecord| {
-            let mut offsets = pdir
-                .entries
-                .iter()
-                .filter(|entry| {
-                    !entry.name.eq_ignore_ascii_case("_.index.bin")
-                        && !is_generated_bundle(&entry.name)
-                })
-                .map(|entry| entry.offset)
-                .collect::<Vec<_>>();
-            offsets.sort_unstable();
-            offsets
+        let patched_dirs: &[&str] = if meta.folders.is_some() {
+            &["_.index.bin", "Folders"]
+        } else {
+            &["_.index.bin"]
         };
-        if others(&live) != others(&original) {
+        // Some tools change entries without updating digests.
+        if other_offsets(&live, patched_dirs) != other_offsets(&original, patched_dirs) {
             bail!("Bundles2 changed after Apply");
         }
-        let index_offset = original
-            .entries
-            .iter()
-            .find(|entry| entry.name.eq_ignore_ascii_case("_.index.bin"))
-            .map(|entry| entry.offset)
-            .context("the original index is gone")?;
+        let index_offset =
+            child_offset(&original, "_.index.bin").context("the original index is gone")?;
         let span = ggpk_file_at(ggpk, index_offset)?.context("the original index is gone")?;
+        let mut kept = vec![original.offset, index_offset];
+        if let Some(folders) = meta.folders {
+            check_folders_patch(ggpk, &meta, folders, &live, &original)?;
+            if span.digest != folders.original_index_digest {
+                bail!("the original index is gone");
+            }
+            kept.push(folders.original_folders_offset);
+        }
         // Freed records can keep their old bytes.
-        if ggpk_records_freed(ggpk, &[original.offset, index_offset]) {
+        if ggpk_records_freed(ggpk, &kept) {
             bail!("the original Bundles2 directory was freed");
         }
         // Read in order first. A parallel decode from a cold mapping seeks on HDDs.
         let bytes = ggpk.mmap[span.begin..span.begin + span.len].to_vec();
         let raw = decompress_bundle(&bytes).context("the original index is damaged")?;
         drop(bytes);
-        BundleIndex::parse_records(raw).context("the original index is damaged")
+        Ok(GgpkRestoreTarget {
+            original_index: BundleIndex::parse_records(raw)
+                .context("the original index is damaged")?,
+            live_bundles2_offset: live.offset,
+        })
     }
 
     /// Cuts our appended records once nothing uses them.
@@ -1018,18 +1120,25 @@ impl BundleStore {
         if len <= meta.appended_start || len > meta.appended_end {
             return Ok(false);
         }
-        if ggpk_tail_in_use(
-            &GgpkArchive::from_file(&self.content_path)?,
-            meta.appended_start,
-        ) {
+        let tail = GgpkArchive::from_file(&self.content_path)?;
+        if tail.mmap.len() as u64 != len || ggpk_tail_in_use(&tail, &meta) {
             return Ok(false);
         }
         // Fails on Windows while any process maps the file.
+        drop(tail);
         self.ggpk = None;
         let file = fs::OpenOptions::new()
             .write(true)
             .open(&self.content_path)
             .with_context(|| format!("failed to open {}", self.content_path.display()))?;
+        #[cfg(test)]
+        if let Some(hook) = BEFORE_RECHECK.take() {
+            hook(&self.game_dir);
+        }
+        // Another writer may have appended after the check.
+        if file.metadata()?.len() != len {
+            return Ok(false);
+        }
         file.set_len(meta.appended_start).with_context(|| {
             format!(
                 "failed to shrink {}.\n  Close programs that use it and retry",
@@ -1069,6 +1178,74 @@ impl BundleStore {
 
 pub(super) fn storage_bundle_path(bundle_name: &str) -> String {
     format!("Bundles2/{bundle_name}.bundle.bin")
+}
+
+fn plan_holds(file: &mut fs::File, plan: &GgpkPatchPlan) -> bool {
+    plan.unchanged.iter().all(|(offset, expected)| {
+        let mut found = vec![0; expected.len()];
+        file.seek(SeekFrom::Start(*offset)).is_ok()
+            && file.read_exact(&mut found).is_ok()
+            && found == *expected
+    })
+}
+
+fn child_offset(pdir: &GgpkPdirRecord, name: &str) -> Option<u64> {
+    pdir.entries
+        .iter()
+        .find(|entry| entry.name.eq_ignore_ascii_case(name))
+        .map(|entry| entry.offset)
+}
+
+fn other_offsets(pdir: &GgpkPdirRecord, patched: &[&str]) -> Vec<u64> {
+    let mut offsets = pdir
+        .entries
+        .iter()
+        .filter(|entry| {
+            !is_generated_bundle(&entry.name)
+                && !patched
+                    .iter()
+                    .any(|name| entry.name.eq_ignore_ascii_case(name))
+        })
+        .map(|entry| entry.offset)
+        .collect::<Vec<_>>();
+    offsets.sort_unstable();
+    offsets
+}
+
+/// The launcher deletes our bundle by pointing our Bundles2 at a fresh Folders at any offset.
+fn check_folders_patch(
+    ggpk: &GgpkArchive,
+    meta: &GgpkBackupMeta,
+    folders: GgpkFoldersMeta,
+    live: &GgpkPdirRecord,
+    original: &GgpkPdirRecord,
+) -> Result<()> {
+    if child_offset(live, "_.index.bin") != Some(meta.appended_start) {
+        bail!("Bundles2 no longer lists the patched index");
+    }
+    let index = ggpk_file_at(ggpk, meta.appended_start)?.context("the patched index is gone")?;
+    if hash_fnv1a(&ggpk.mmap[index.begin..index.begin + index.len]) != folders.index_hash {
+        bail!("the patched index changed after Apply");
+    }
+    if child_offset(original, "Folders") != Some(folders.original_folders_offset) {
+        bail!("the original Bundles2 no longer lists the original Folders");
+    }
+    let is_folders = |pdir: &GgpkPdirRecord| {
+        pdir.name.eq_ignore_ascii_case("Folders") && pdir.digest == folders.original_folders_digest
+    };
+    let original_folders = ggpk_pdir_at(ggpk, folders.original_folders_offset)?
+        .filter(is_folders)
+        .context("the original Folders directory is gone")?;
+    let live_folders = child_offset(live, "Folders")
+        .map(|offset| ggpk_pdir_at(ggpk, offset))
+        .transpose()?
+        .flatten()
+        .filter(is_folders)
+        .context("Bundles2/Folders changed after Apply")?;
+    if other_offsets(&live_folders, &[]) != other_offsets(&original_folders, &[]) {
+        bail!("Bundles2/Folders changed after Apply");
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1343,7 +1520,7 @@ pub(crate) mod tests {
     }
 
     /// Keeps other tests from replacing the single shared slot mid-test.
-    static SHARED_SLOT_TESTS: Mutex<()> = Mutex::new(());
+    pub(crate) static SHARED_SLOT_TESTS: Mutex<()> = Mutex::new(());
 
     fn loose_store(temp: &Path, bundle: &str) -> (BundleStore, PathBuf) {
         let game = temp.join("game");
@@ -1864,36 +2041,66 @@ pub(crate) mod tests {
             &content,
             "Bundles2",
             &[
-                ("_.index.bin", b"old-index".as_slice()),
+                ("_.index.bin", test_index_bytes(&[]).as_slice()),
                 ("Base.bundle.bin", b"old-bundle".as_slice()),
             ],
         );
-        let original_len = fs::metadata(&content).unwrap().len();
+        let original = fs::read(&content).unwrap();
 
         let mut store = BundleStore::new(&game);
-        let plan = store
-            .prepare_ggpk_patch("TinyPoe2Smoother_0", b"new-bundle", b"new-index")
-            .unwrap();
-        assert_eq!(plan.backup.appended_start, original_len);
+        let original_folders = ggpk_find_pdir(store.ggpk().unwrap(), "Bundles2/Folders")
+            .unwrap()
+            .unwrap()
+            .offset;
+        let plan = plan_patch(&mut store, "Folders/TinyPoe2Smoother_0", b"new-index");
+        assert_eq!(plan.backup.appended_start, original.len() as u64);
+        assert_eq!(
+            plan.backup.folders,
+            Some(GgpkFoldersMeta {
+                original_folders_offset: original_folders,
+                original_folders_digest: test_digest("Folders"),
+                original_index_digest: test_digest("_.index.bin"),
+                index_hash: hash_fnv1a(b"new-index"),
+                bundle_hash: hash_fnv1a(b"new-bundle"),
+            })
+        );
         store.apply_ggpk_patch(&plan).unwrap();
         // Windows can't truncate a mapped file.
         drop(store);
 
         let mut patched = BundleStore::new(&game);
         assert_eq!(patched.read_index_bytes().unwrap(), b"new-index");
+        let ggpk = patched.ggpk().unwrap();
+        let digest = |path| ggpk_find_file(ggpk, path).unwrap().unwrap().digest;
+        let dir_digest = |path| ggpk_find_pdir(ggpk, path).unwrap().unwrap().digest;
+        assert_eq!(digest("Bundles2/_.index.bin"), test_digest("_.index.bin"));
+        assert_eq!(
+            digest("Bundles2/Folders/TinyPoe2Smoother_0.bundle.bin"),
+            [0; 32]
+        );
+        assert_eq!(dir_digest("Bundles2"), test_digest("Bundles2"));
+        assert_eq!(dir_digest("Bundles2/Folders"), test_digest("Folders"));
         assert_eq!(
             patched
-                .read_storage_file("Bundles2/TinyPoe2Smoother_0.bundle.bin")
+                .read_storage_file("Bundles2/Folders/TinyPoe2Smoother_0.bundle.bin")
                 .unwrap(),
             b"new-bundle"
         );
+        assert_eq!(
+            patched
+                .read_storage_file("Bundles2/Folders/Data.bundle.bin")
+                .unwrap(),
+            b"folder-data"
+        );
+        assert!(!patched.bundle_exists("TinyPoe2Smoother_0").unwrap());
         assert!(!game.join("Bundles2/_.index.bin").exists());
+        let target = patched.ggpk_restore_target(plan.backup).unwrap();
 
-        patched.restore_ggpk_backup(plan.backup).unwrap();
+        patched
+            .restore_ggpk_backup(plan.backup, target.live_bundles2_offset)
+            .unwrap();
         assert!(patched.ggpk.is_none());
-        let restored = BundleStore::new(&game);
-        assert_eq!(restored.read_index_bytes().unwrap(), b"old-index");
-        assert_eq!(fs::metadata(&content).unwrap().len(), original_len);
+        assert_eq!(fs::read(&content).unwrap(), original);
     }
 
     #[test]
@@ -1911,13 +2118,7 @@ pub(crate) mod tests {
             ],
         );
         let original_len = fs::metadata(&content).unwrap().len();
-        let mut store = BundleStore::new(&game);
-        let plan = store
-            .prepare_ggpk_patch("TinyPoe2Smoother_0", b"new-bundle", b"new-index")
-            .unwrap();
-        store.apply_ggpk_patch(&plan).unwrap();
-        drop(store);
-        let meta = plan.backup;
+        let meta = patch_test_ggpk(&game, "Folders/TinyPoe2Smoother_0", b"new-index");
 
         let mut patched = BundleStore::new(&game);
         assert!(!patched.trim_restored_ggpk_tail(meta).unwrap());
@@ -1925,12 +2126,11 @@ pub(crate) mod tests {
         assert_eq!(patched.read_index_bytes().unwrap(), b"new-index");
         drop(patched);
 
-        let mut file = fs::OpenOptions::new().write(true).open(&content).unwrap();
-        file.seek(SeekFrom::Start(meta.bundles2_offset_pos))
-            .unwrap();
-        file.write_u64::<LittleEndian>(meta.original_bundles2_offset)
-            .unwrap();
-        drop(file);
+        overwrite(
+            &content,
+            meta.bundles2_offset_pos,
+            &meta.original_bundles2_offset.to_le_bytes(),
+        );
 
         let mut half_restored = BundleStore::new(&game);
         assert!(half_restored.trim_restored_ggpk_tail(meta).unwrap());
@@ -1950,6 +2150,78 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn trim_keeps_a_record_appended_after_its_check() {
+        let temp = tempfile::tempdir().unwrap();
+        let game = temp.path().join("game");
+        fs::create_dir_all(&game).unwrap();
+        let content = game.join("Content.ggpk");
+        write_test_ggpk_files(
+            &content,
+            "Bundles2",
+            &[("_.index.bin", b"old-index".as_slice())],
+        );
+        let meta = patch_test_ggpk(&game, "Folders/TinyPoe2Smoother_0", b"new-index");
+        overwrite(
+            &content,
+            meta.bundles2_offset_pos,
+            &meta.original_bundles2_offset.to_le_bytes(),
+        );
+
+        before_recheck(update_live_folders);
+        assert!(
+            !BundleStore::new(&game)
+                .trim_restored_ggpk_tail(meta)
+                .unwrap()
+        );
+
+        assert!(fs::metadata(&content).unwrap().len() > meta.appended_end);
+        let store = BundleStore::new(&game);
+        assert_eq!(store.read_index_bytes().unwrap(), b"old-index");
+        assert_eq!(
+            store
+                .read_storage_file("Bundles2/Folders/Data.bundle.bin")
+                .unwrap(),
+            b"updated"
+        );
+    }
+
+    #[test]
+    fn restore_writes_nothing_when_bundles2_moved_after_the_check() {
+        let temp = tempfile::tempdir().unwrap();
+        let game = temp.path().join("game");
+        fs::create_dir_all(&game).unwrap();
+        let content = game.join("Content.ggpk");
+        write_test_ggpk_files(
+            &content,
+            "Bundles2",
+            &[("_.index.bin", test_index_bytes(&[]).as_slice())],
+        );
+        let meta = patch_test_ggpk(&game, "Folders/TinyPoe2Smoother_0", b"new-index");
+        let checked = BundleStore::new(&game)
+            .ggpk_restore_target(meta)
+            .unwrap()
+            .live_bundles2_offset;
+        let ours = fs::read(&content).unwrap()[checked as usize..].to_vec();
+        overwrite(&content, meta.appended_end, &ours);
+        overwrite(
+            &content,
+            meta.bundles2_offset_pos,
+            &meta.appended_end.to_le_bytes(),
+        );
+        let moved = fs::read(&content).unwrap();
+
+        let err = BundleStore::new(&game)
+            .restore_ggpk_backup(meta, checked)
+            .unwrap_err();
+
+        assert!(
+            err.to_string().contains("changed after it was checked"),
+            "{err:#}"
+        );
+        assert_eq!(fs::read(&content).unwrap(), moved);
+    }
+
+    #[test]
     fn restore_target_refuses_a_bundles2_child_changed_after_apply() {
         let temp = tempfile::tempdir().unwrap();
         let game = temp.path().join("game");
@@ -1963,7 +2235,7 @@ pub(crate) mod tests {
                 ("Other.bundle.bin", b"old-other".as_slice()),
             ],
         );
-        let meta = patch_test_ggpk(&game, "TinyPoe2Smoother_0", b"new-index");
+        let meta = patch_test_ggpk(&game, "Folders/TinyPoe2Smoother_0", b"new-index");
         let store = BundleStore::new(&game);
         store.ggpk_restore_target(meta).unwrap();
         let live = ggpk_find_pdir(store.ggpk().unwrap(), "Bundles2")
@@ -2000,7 +2272,8 @@ pub(crate) mod tests {
         let pad = file_record("Pad.bin", b"pad");
         let index = file_record("_.index.bin", &test_index_bytes(&[]));
         let bundles2 = 28 + pdir_record_size("", 1) as u64;
-        let pad_at = bundles2 + pdir_record_size("Bundles2", 1) as u64;
+        let folders = bundles2 + pdir_record_size("Bundles2", 2) as u64;
+        let pad_at = folders + pdir_record_size("Folders", 0) as u64;
         let index_at = pad_at + pad.len() as u64;
         let free_at = index_at + index.len() as u64;
         let mut out = Vec::new();
@@ -2010,14 +2283,19 @@ pub(crate) mod tests {
         out.write_u64::<LittleEndian>(28).unwrap();
         out.write_u64::<LittleEndian>(free_at).unwrap();
         write_pdir_record(&mut out, "", &[("Bundles2", bundles2)]);
-        write_pdir_record(&mut out, "Bundles2", &[("_.index.bin", index_at)]);
+        write_pdir_record(
+            &mut out,
+            "Bundles2",
+            &[("_.index.bin", index_at), ("Folders", folders)],
+        );
+        write_pdir_record(&mut out, "Folders", &[]);
         out.extend_from_slice(&pad);
         out.extend_from_slice(&index);
         out.write_u32::<LittleEndian>(16).unwrap();
         out.extend_from_slice(b"FREE");
         out.write_u64::<LittleEndian>(0).unwrap();
         fs::write(&content, out).unwrap();
-        let meta = patch_test_ggpk(&game, "TinyPoe2Smoother_0", b"new-index");
+        let meta = patch_test_ggpk(&game, "Folders/TinyPoe2Smoother_0", b"new-index");
         BundleStore::new(&game).ggpk_restore_target(meta).unwrap();
 
         // Merge the old index into free space but keep its bytes.
@@ -2052,25 +2330,26 @@ pub(crate) mod tests {
             (b"later-bundle", b"later-index"),
         ] {
             let mut store = BundleStore::new(&game);
+            store.capture_index_identity();
             let plan = store
-                .prepare_ggpk_patch("TinyPoe2Smoother_0", bundle, index)
+                .prepare_ggpk_patch("Folders/TinyPoe2Smoother_0", bundle, index)
                 .unwrap();
             store.apply_ggpk_patch(&plan).unwrap();
         }
 
         let store = BundleStore::new(&game);
-        let bundles2 = ggpk_find_pdir(store.ggpk().unwrap(), "Bundles2")
+        let folders = ggpk_find_pdir(store.ggpk().unwrap(), "Bundles2/Folders")
             .unwrap()
             .unwrap();
-        let generated = bundles2
+        let generated = folders
             .entries
             .iter()
-            .filter(|entry| entry.name == "TinyPoe2Smoother_0.bundle.bin")
+            .filter(|entry| is_generated_bundle(&entry.name))
             .count();
         assert_eq!(generated, 1);
         assert_eq!(
             store
-                .read_storage_file("Bundles2/TinyPoe2Smoother_0.bundle.bin")
+                .read_storage_file("Bundles2/Folders/TinyPoe2Smoother_0.bundle.bin")
                 .unwrap(),
             b"later-bundle"
         );
@@ -2087,11 +2366,8 @@ pub(crate) mod tests {
             "Bundles2",
             &[("_.index.bin", b"old-index".as_slice())],
         );
-        let store = BundleStore::new(&game);
-        let meta = store
-            .prepare_ggpk_patch("TinyPoe2Smoother_0", b"new-bundle", b"new-index")
-            .unwrap()
-            .backup;
+        let mut store = BundleStore::new(&game);
+        let meta = plan_patch(&mut store, "Folders/TinyPoe2Smoother_0", b"new-index").backup;
         let bundles2 = ggpk_find_pdir(store.ggpk().unwrap(), "Bundles2")
             .unwrap()
             .unwrap();
@@ -2120,6 +2396,631 @@ pub(crate) mod tests {
         );
     }
 
+    #[test]
+    fn apply_refuses_without_a_folders_directory() {
+        let temp = tempfile::tempdir().unwrap();
+        let game = temp.path().join("game");
+        fs::create_dir_all(&game).unwrap();
+        let content = game.join("Content.ggpk");
+        write_test_ggpk_tree(
+            &content,
+            &Tree::Dir(
+                "",
+                vec![Tree::Dir(
+                    "Bundles2",
+                    vec![Tree::File("_.index.bin", b"old-index")],
+                )],
+            ),
+        );
+        let original = fs::read(&content).unwrap();
+        let mut store = BundleStore::new(&game);
+        store.capture_index_identity();
+
+        let err = store
+            .prepare_ggpk_patch("Folders/TinyPoe2Smoother_0", b"new-bundle", b"new-index")
+            .err()
+            .unwrap();
+
+        assert!(
+            err.to_string().contains("Bundles2/Folders is missing"),
+            "{err:#}"
+        );
+        assert_eq!(fs::read(&content).unwrap(), original);
+    }
+
+    fn overwrite(content: &Path, offset: u64, bytes: &[u8]) {
+        let mut file = fs::OpenOptions::new().write(true).open(content).unwrap();
+        file.seek(SeekFrom::Start(offset)).unwrap();
+        file.write_all(bytes).unwrap();
+    }
+
+    #[test]
+    fn apply_writes_nothing_when_the_index_changed_after_it_was_read() {
+        let temp = tempfile::tempdir().unwrap();
+        let game = temp.path().join("game");
+        fs::create_dir_all(&game).unwrap();
+        let content = game.join("Content.ggpk");
+        write_test_ggpk_files(&content, "Bundles2", &[("_.index.bin", b"old-index")]);
+        let identity = ggpk_index_identity(&GgpkArchive::from_file(&content).unwrap()).unwrap();
+        let digest_at = identity.index_offset + 12;
+        let original = fs::read(&content).unwrap();
+        let restore_original = || fs::write(&content, &original).unwrap();
+
+        let mut store = BundleStore::new(&game);
+        store.capture_index_identity();
+        overwrite(&content, digest_at, &[7; 32]);
+        let err = store
+            .prepare_ggpk_patch("Folders/TinyPoe2Smoother_0", b"new-bundle", b"new-index")
+            .err()
+            .unwrap();
+        assert!(
+            err.to_string()
+                .contains("changed after the bundle index was read"),
+            "{err:#}"
+        );
+        drop(store);
+        restore_original();
+
+        let next_bundles2 = identity.bundles2_offset + 1;
+        for (offset, bytes) in [
+            (digest_at, [7; 32].as_slice()),
+            (identity.bundles2_offset_pos, &next_bundles2.to_le_bytes()),
+        ] {
+            let mut store = BundleStore::new(&game);
+            let plan = plan_patch(&mut store, "Folders/TinyPoe2Smoother_0", b"new-index");
+            overwrite(&content, offset, bytes);
+            let changed = fs::read(&content).unwrap();
+
+            let err = store.apply_ggpk_patch(&plan).unwrap_err();
+
+            assert!(
+                err.to_string().contains("changed while preparing patch"),
+                "{err:#}"
+            );
+            assert_eq!(fs::read(&content).unwrap(), changed);
+            drop(store);
+            restore_original();
+        }
+    }
+
+    fn entry_slot(pdir: &GgpkPdirRecord, child: &str) -> u64 {
+        let slot = pdir
+            .entries
+            .iter()
+            .position(|entry| entry.name == child)
+            .unwrap() as u64;
+        pdir.offset + 48 + utf16_nul_bytes(&pdir.name).len() as u64 + slot * 12 + 4
+    }
+
+    /// The shape the 1.0 launcher left: a fresh Folders in free space, our bundle and Folders freed.
+    pub(crate) fn launcher_drops_generated_bundle(game: &Path) {
+        let content = game.join("Content.ggpk");
+        let store = BundleStore::new(game);
+        let ggpk = store.ggpk().unwrap();
+        let live = ggpk_find_pdir(ggpk, "Bundles2").unwrap().unwrap();
+        let ours = ggpk_find_pdir(ggpk, "Bundles2/Folders").unwrap().unwrap();
+        let read_u64 =
+            |at: u64| u64::from_le_bytes(ggpk.mmap[at as usize..][..8].try_into().unwrap());
+        let spare = read_u64(20);
+        let spare_size = ggpk_record_bytes(ggpk, spare).unwrap().len();
+        let spare_next = read_u64(spare + 8);
+        drop(store);
+        let bundle = ours
+            .entries
+            .iter()
+            .find(|entry| is_generated_bundle(&entry.name))
+            .unwrap()
+            .offset;
+        let mut entries = ours.entries;
+        entries.retain(|entry| !is_generated_bundle(&entry.name));
+        let fresh = ggpk_pdir_record("Folders", &ours.digest, &entries, false).unwrap();
+        assert!(spare_size >= fresh.len() + 16);
+        let rest = spare + fresh.len() as u64;
+
+        overwrite(&content, spare, &fresh);
+        overwrite(
+            &content,
+            rest,
+            &free_record(spare_size - fresh.len(), ours.offset),
+        );
+        overwrite(&content, ours.offset + 4, &free_record(16, bundle)[4..]);
+        overwrite(&content, bundle + 4, &free_record(16, spare_next)[4..]);
+        overwrite(&content, 20, &rest.to_le_bytes());
+        overwrite(&content, entry_slot(&live, "Folders"), &spare.to_le_bytes());
+    }
+
+    pub(crate) fn launcher_drops_flat_bundle(game: &Path) {
+        let content = game.join("Content.ggpk");
+        let store = BundleStore::new(game);
+        let live = ggpk_find_pdir(store.ggpk().unwrap(), "Bundles2")
+            .unwrap()
+            .unwrap();
+        drop(store);
+        let mut entries = live.entries;
+        entries.retain(|entry| !is_generated_bundle(&entry.name));
+        let fresh = fs::metadata(&content).unwrap().len();
+        overwrite(
+            &content,
+            fresh,
+            &ggpk_pdir_record(&live.name, &live.digest, &entries, false).unwrap(),
+        );
+        overwrite(
+            &content,
+            live.parent_offset_pos.unwrap(),
+            &fresh.to_le_bytes(),
+        );
+    }
+
+    pub(crate) fn update_original_folders(game: &Path, meta: GgpkBackupMeta) {
+        let digest_at = meta.folders.unwrap().original_folders_offset + 16;
+        overwrite(&game.join("Content.ggpk"), digest_at, &[9; 32]);
+    }
+
+    /// Keeps the Folders digest, so only the entry compare can catch it.
+    pub(crate) fn update_live_folders(game: &Path) {
+        let content = game.join("Content.ggpk");
+        let store = BundleStore::new(game);
+        let folders = ggpk_find_pdir(store.ggpk().unwrap(), "Bundles2/Folders")
+            .unwrap()
+            .unwrap();
+        drop(store);
+        let name = &folders
+            .entries
+            .iter()
+            .find(|entry| !is_generated_bundle(&entry.name))
+            .unwrap()
+            .name;
+        let moved = fs::metadata(&content).unwrap().len();
+        overwrite(&content, moved, &file_record(name, b"updated"));
+        overwrite(&content, entry_slot(&folders, name), &moved.to_le_bytes());
+    }
+
+    pub(crate) fn retag_live_folders(game: &Path) {
+        rewrite_at(game, |ggpk| {
+            let folders = ggpk_find_pdir(ggpk, "Bundles2/Folders").unwrap().unwrap();
+            (folders.offset + 16, vec![9; 32])
+        });
+    }
+
+    pub(crate) fn before_recheck(hook: fn(&Path)) {
+        BEFORE_RECHECK.set(Some(hook));
+    }
+
+    pub(crate) fn read_ggpk_file(game: &Path, rel_path: &str) -> Vec<u8> {
+        BundleStore::new(game).read_storage_file(rel_path).unwrap()
+    }
+
+    pub(crate) fn live_bundles2_offset(game: &Path) -> u64 {
+        let store = BundleStore::new(game);
+        ggpk_find_pdir(store.ggpk().unwrap(), "Bundles2")
+            .unwrap()
+            .unwrap()
+            .offset
+    }
+
+    fn rewrite_at(game: &Path, at: impl FnOnce(&GgpkArchive) -> (u64, Vec<u8>)) {
+        let content = game.join("Content.ggpk");
+        let ggpk = GgpkArchive::from_file(&content).unwrap();
+        let (offset, bytes) = at(&ggpk);
+        drop(ggpk);
+        overwrite(&content, offset, &bytes);
+    }
+
+    fn original_bundles2(ggpk: &GgpkArchive, meta: GgpkBackupMeta) -> GgpkPdirRecord {
+        ggpk_pdir_at(ggpk, meta.original_bundles2_offset)
+            .unwrap()
+            .unwrap()
+    }
+
+    /// Merges the original Folders into a FREE record but keeps its bytes.
+    fn free_original_folders(game: &Path, meta: GgpkBackupMeta) {
+        let content = game.join("Content.ggpk");
+        let ggpk = GgpkArchive::from_file(&content).unwrap();
+        let pad_dir = ggpk_find_pdir(&ggpk, "Bundles2/Pad").unwrap().unwrap();
+        let pad = child_offset(&pad_dir, "Pad.bin").unwrap();
+        let folders = meta.folders.unwrap().original_folders_offset;
+        assert_eq!(
+            pad + ggpk_record_bytes(&ggpk, pad).unwrap().len() as u64,
+            folders
+        );
+        let end = folders + ggpk_record_bytes(&ggpk, folders).unwrap().len() as u64;
+        let head = u64::from_le_bytes(ggpk.mmap[20..28].try_into().unwrap());
+        drop(ggpk);
+        overwrite(
+            &content,
+            pad,
+            &free_record((end - pad) as usize, head)[..16],
+        );
+        overwrite(&content, 20, &pad.to_le_bytes());
+    }
+
+    #[test]
+    fn restore_accepts_a_fresh_folders_the_launcher_wrote_elsewhere() {
+        let temp = tempfile::tempdir().unwrap();
+        let game = temp.path().join("game");
+        fs::create_dir_all(&game).unwrap();
+        let content = game.join("Content.ggpk");
+        let original_index = test_index_bytes(&[]);
+        // Restore never reads inside Pad, so its file can become free space.
+        write_test_ggpk_tree(
+            &content,
+            &Tree::Dir(
+                "",
+                vec![Tree::Dir(
+                    "Bundles2",
+                    vec![
+                        Tree::File("_.index.bin", &original_index),
+                        Tree::Dir("Pad", vec![Tree::File("Pad.bin", b"pad")]),
+                        Tree::Dir("Folders", vec![Tree::File("Data.bundle.bin", b"data")]),
+                    ],
+                )],
+            ),
+        );
+        let meta = patch_test_ggpk(&game, "Folders/TinyPoe2Smoother_0", b"new-index");
+        launcher_drops_generated_bundle(&game);
+        let repaired = fs::read(&content).unwrap();
+        assert_eq!(repaired.len() as u64, meta.appended_end);
+
+        let store = BundleStore::new(&game);
+        let fresh = ggpk_find_pdir(store.ggpk().unwrap(), "Bundles2/Folders")
+            .unwrap()
+            .unwrap()
+            .offset;
+        assert!(fresh < meta.appended_start);
+        assert_ne!(fresh, meta.folders.unwrap().original_folders_offset);
+        assert!(!store.bundle_exists("Folders/TinyPoe2Smoother_0").unwrap());
+        assert_eq!(store.read_index_bytes().unwrap(), b"new-index");
+        drop(store);
+        type Change = fn(&Path, GgpkBackupMeta);
+        let changes: [(Change, &str); 7] = [
+            (
+                |game, _| update_live_folders(game),
+                "Bundles2/Folders changed",
+            ),
+            (
+                |game, _| retag_live_folders(game),
+                "Bundles2/Folders changed",
+            ),
+            (
+                update_original_folders,
+                "original Folders directory is gone",
+            ),
+            (free_original_folders, "was freed"),
+            (
+                |game, meta| {
+                    rewrite_at(game, |ggpk| {
+                        let fresh = ggpk_find_pdir(ggpk, "Bundles2/Folders").unwrap().unwrap();
+                        let slot = entry_slot(&original_bundles2(ggpk, meta), "Folders");
+                        (slot, fresh.offset.to_le_bytes().to_vec())
+                    });
+                },
+                "no longer lists the original Folders",
+            ),
+            (
+                |game, meta| {
+                    rewrite_at(game, |ggpk| {
+                        let original = original_bundles2(ggpk, meta);
+                        (
+                            child_offset(&original, "_.index.bin").unwrap() + 12,
+                            vec![7; 32],
+                        )
+                    });
+                },
+                "original index is gone",
+            ),
+            (
+                |game, meta| {
+                    rewrite_at(game, |ggpk| {
+                        let live = ggpk_find_pdir(ggpk, "Bundles2").unwrap().unwrap();
+                        let original = child_offset(&original_bundles2(ggpk, meta), "_.index.bin");
+                        let slot = entry_slot(&live, "_.index.bin");
+                        (slot, original.unwrap().to_le_bytes().to_vec())
+                    });
+                },
+                "no longer lists the patched index",
+            ),
+        ];
+        for (change, refusal) in changes {
+            change(&game, meta);
+            let err = BundleStore::new(&game)
+                .ggpk_restore_target(meta)
+                .unwrap_err();
+            assert!(err.to_string().contains(refusal), "{err:#}");
+            fs::write(&content, &repaired).unwrap();
+        }
+
+        let mut store = BundleStore::new(&game);
+        let target = store.ggpk_restore_target(meta).unwrap();
+        store
+            .restore_ggpk_backup(meta, target.live_bundles2_offset)
+            .unwrap();
+
+        let restored = BundleStore::new(&game);
+        assert_eq!(restored.read_index_bytes().unwrap(), original_index);
+        let bundles2 = ggpk_find_pdir(restored.ggpk().unwrap(), "Bundles2")
+            .unwrap()
+            .unwrap();
+        assert_eq!(bundles2.offset, meta.original_bundles2_offset);
+        assert_eq!(fs::metadata(&content).unwrap().len(), meta.appended_end);
+    }
+
+    #[test]
+    fn restore_ignores_a_leftover_flat_bundle_entry() {
+        let temp = tempfile::tempdir().unwrap();
+        let game = temp.path().join("game");
+        fs::create_dir_all(&game).unwrap();
+        let content = game.join("Content.ggpk");
+        write_test_ggpk_files(
+            &content,
+            "Bundles2",
+            &[
+                ("_.index.bin", test_index_bytes(&[]).as_slice()),
+                ("TinyPoe2Smoother_0.bundle.bin", b"leftover".as_slice()),
+            ],
+        );
+        let original = fs::read(&content).unwrap();
+
+        let meta = patch_test_ggpk(&game, "Folders/TinyPoe2Smoother_0", b"new-index");
+
+        let mut store = BundleStore::new(&game);
+        assert!(!store.bundle_exists("TinyPoe2Smoother_0").unwrap());
+        assert!(store.bundle_exists("Folders/TinyPoe2Smoother_0").unwrap());
+        let target = store.ggpk_restore_target(meta).unwrap();
+        store
+            .restore_ggpk_backup(meta, target.live_bundles2_offset)
+            .unwrap();
+        assert_eq!(fs::read(&content).unwrap(), original);
+    }
+
+    #[test]
+    fn flat_patch_of_older_versions_still_restores() {
+        let temp = tempfile::tempdir().unwrap();
+        let game = temp.path().join("game");
+        fs::create_dir_all(&game).unwrap();
+        let content = game.join("Content.ggpk");
+        write_test_ggpk_files(
+            &content,
+            "Bundles2",
+            &[("_.index.bin", test_index_bytes(&[]).as_slice())],
+        );
+        let original = fs::read(&content).unwrap();
+
+        let meta = patch_test_ggpk_flat(&game, "TinyPoe2Smoother_0", b"new-index");
+
+        let mut store = BundleStore::new(&game);
+        assert_eq!(meta.folders, None);
+        assert_eq!(store.read_index_bytes().unwrap(), b"new-index");
+        assert!(store.bundle_exists("TinyPoe2Smoother_0").unwrap());
+        let target = store.ggpk_restore_target(meta).unwrap();
+        store
+            .restore_ggpk_backup(meta, target.live_bundles2_offset)
+            .unwrap();
+        assert_eq!(fs::read(&content).unwrap(), original);
+    }
+
+    const VIDEO: &str = "Art/Videos/Loading.bk2";
+
+    fn killed_apply(game: &Path) -> (Vec<u8>, GgpkPatchPlan, HashMap<String, u64>) {
+        fs::create_dir_all(game).unwrap();
+        let content = game.join("Content.ggpk");
+        let offsets = write_test_ggpk_tree(
+            &content,
+            &Tree::Dir(
+                "",
+                vec![
+                    Tree::Dir(
+                        "Bundles2",
+                        vec![
+                            Tree::File("_.index.bin", b"old-index"),
+                            Tree::Dir("Folders", vec![Tree::File("Data.bundle.bin", b"data")]),
+                        ],
+                    ),
+                    Tree::Dir(
+                        "Art",
+                        vec![Tree::Dir(
+                            "Videos",
+                            vec![Tree::File("Loading.bk2", b"old video")],
+                        )],
+                    ),
+                ],
+            ),
+        );
+        let mut store = BundleStore::new(game);
+        let plan = plan_patch(&mut store, "Folders/TinyPoe2Smoother_0", &[0x5A; 4096]);
+        (fs::read(&content).unwrap(), plan, offsets)
+    }
+
+    fn trim_with_tail(game: &Path, original: &[u8], meta: GgpkBackupMeta, tail: &[u8]) -> bool {
+        let content = game.join("Content.ggpk");
+        fs::write(&content, [original, tail].concat()).unwrap();
+        BundleStore::new(game)
+            .trim_restored_ggpk_tail(meta)
+            .unwrap()
+    }
+
+    #[test]
+    fn trim_cuts_what_a_killed_apply_left_when_nothing_live_is_there() {
+        let temp = tempfile::tempdir().unwrap();
+        let game = temp.path().join("game");
+        let (original, plan, _) = killed_apply(&game);
+        let meta = plan.backup;
+        let ours = &plan.append_bytes;
+        let size = (meta.appended_end - meta.appended_start) as usize;
+        let index_header = 44 + utf16_nul_bytes("_.index.bin").len();
+        let index_len = index_header + 4096;
+        let zeros_after = |kept: usize| {
+            let mut tail = ours[..kept].to_vec();
+            tail.resize(size, 0);
+            tail
+        };
+        for (shape, tail) in [
+            ("cut first header", ours[..30].to_vec()),
+            ("cut second header", ours[..index_len + 20].to_vec()),
+            ("cut payload", ours[..index_header + 2000].to_vec()),
+            ("cut before the last record", ours[..size - 10].to_vec()),
+            ("zero-filled tail", zeros_after(0)),
+            ("zero-filled payload", zeros_after(index_header)),
+            ("zero-filled record", zeros_after(index_len)),
+        ] {
+            assert!(trim_with_tail(&game, &original, meta, &tail), "{shape}");
+            assert_eq!(
+                fs::read(game.join("Content.ggpk")).unwrap(),
+                original,
+                "{shape}"
+            );
+        }
+    }
+
+    #[test]
+    fn trim_refuses_a_live_file_appended_inside_a_cut_record() {
+        let temp = tempfile::tempdir().unwrap();
+        let game = temp.path().join("game");
+        let content = game.join("Content.ggpk");
+        let (original, plan, offsets) = killed_apply(&game);
+        let meta = plan.backup;
+        let cut = 44 + utf16_nul_bytes("_.index.bin").len() + 2000;
+        let video = file_record("Loading.bk2", b"new video");
+        let video_at = meta.appended_start + cut as u64;
+        let mut tail = plan.append_bytes[..cut].to_vec();
+        tail.extend_from_slice(&video);
+        fs::write(&content, [original.as_slice(), &tail].concat()).unwrap();
+        let videos_entry = offsets["Art/Videos"] + 48 + utf16_nul_bytes("Videos").len() as u64 + 4;
+        overwrite(&content, videos_entry, &video_at.to_le_bytes());
+        let tool_wrote = fs::read(&content).unwrap();
+
+        assert!(
+            !BundleStore::new(&game)
+                .trim_restored_ggpk_tail(meta)
+                .unwrap()
+        );
+        assert_eq!(fs::read(&content).unwrap(), tool_wrote);
+        assert_eq!(
+            BundleStore::new(&game).read_storage_file(VIDEO).unwrap(),
+            b"new video"
+        );
+
+        overwrite(&content, videos_entry, &offsets["Art"].to_le_bytes());
+        let cycle = fs::read(&content).unwrap();
+        assert!(
+            !BundleStore::new(&game)
+                .trim_restored_ggpk_tail(meta)
+                .unwrap()
+        );
+        assert_eq!(fs::read(&content).unwrap(), cycle);
+    }
+
+    #[test]
+    fn trim_refuses_live_records_inside_a_complete_tail() {
+        let temp = tempfile::tempdir().unwrap();
+        let game = temp.path().join("game");
+        let content = game.join("Content.ggpk");
+        let (original, plan, offsets) = killed_apply(&game);
+        let meta = plan.backup;
+        BundleStore::new(&game).apply_ggpk_patch(&plan).unwrap();
+        let ours = ggpk_find_pdir(BundleStore::new(&game).ggpk().unwrap(), "Bundles2/Folders")
+            .unwrap()
+            .unwrap();
+        let bundle = child_offset(&ours, "TinyPoe2Smoother_0.bundle.bin").unwrap();
+        overwrite(
+            &content,
+            meta.bundles2_offset_pos,
+            &meta.original_bundles2_offset.to_le_bytes(),
+        );
+        let restored = fs::read(&content).unwrap();
+
+        let folders_entry = meta.folders.unwrap().original_folders_offset
+            + 48
+            + utf16_nul_bytes("Folders").len() as u64
+            + 4;
+        overwrite(&content, folders_entry, &bundle.to_le_bytes());
+        assert!(
+            !BundleStore::new(&game)
+                .trim_restored_ggpk_tail(meta)
+                .unwrap()
+        );
+
+        fs::write(&content, &restored).unwrap();
+        let video_at = meta.appended_start + 100;
+        overwrite(
+            &content,
+            video_at,
+            &file_record("Loading.bk2", b"new video"),
+        );
+        let videos_entry = offsets["Art/Videos"] + 48 + utf16_nul_bytes("Videos").len() as u64 + 4;
+        overwrite(&content, videos_entry, &video_at.to_le_bytes());
+        assert!(
+            !BundleStore::new(&game)
+                .trim_restored_ggpk_tail(meta)
+                .unwrap()
+        );
+        assert_eq!(
+            BundleStore::new(&game).read_storage_file(VIDEO).unwrap(),
+            b"new video"
+        );
+
+        fs::write(&content, &restored).unwrap();
+        assert!(
+            BundleStore::new(&game)
+                .trim_restored_ggpk_tail(meta)
+                .unwrap()
+        );
+        assert_eq!(fs::read(&content).unwrap(), original);
+    }
+
+    #[test]
+    fn restore_target_refuses_a_changed_patched_index() {
+        let temp = tempfile::tempdir().unwrap();
+        let game = temp.path().join("game");
+        fs::create_dir_all(&game).unwrap();
+        let content = game.join("Content.ggpk");
+        write_test_ggpk_files(
+            &content,
+            "Bundles2",
+            &[("_.index.bin", test_index_bytes(&[]).as_slice())],
+        );
+        let meta = patch_test_ggpk(&game, "Folders/TinyPoe2Smoother_0", b"new-index");
+        let span = ggpk_find_file(
+            BundleStore::new(&game).ggpk().unwrap(),
+            "Bundles2/_.index.bin",
+        )
+        .unwrap()
+        .unwrap();
+        overwrite(&content, span.begin as u64, b"old");
+
+        let err = BundleStore::new(&game)
+            .ggpk_restore_target(meta)
+            .unwrap_err();
+        assert!(err.to_string().contains("patched index changed"), "{err:#}");
+    }
+
+    #[test]
+    fn trim_refuses_a_foreign_record_at_the_cut() {
+        let temp = tempfile::tempdir().unwrap();
+        let game = temp.path().join("game");
+        let (original, plan, _) = killed_apply(&game);
+        let mut free = 16u32.to_le_bytes().to_vec();
+        free.extend_from_slice(b"FREE");
+        free.extend_from_slice(&0u64.to_le_bytes());
+        let mut flat_index = plan.append_bytes[..100].to_vec();
+        flat_index[12..44].fill(0);
+        let mut larger_index = plan.append_bytes[..100].to_vec();
+        let window = (plan.backup.appended_end - plan.backup.appended_start) as u32;
+        larger_index[..4].copy_from_slice(&(window + 1).to_le_bytes());
+        for tail in [
+            file_record("Other.bin", b"other"),
+            free,
+            vec![1; 4],
+            flat_index,
+            larger_index,
+        ] {
+            assert!(!trim_with_tail(&game, &original, plan.backup, &tail));
+            assert_eq!(
+                fs::read(game.join("Content.ggpk")).unwrap(),
+                [original.as_slice(), &tail].concat()
+            );
+        }
+    }
+
     fn write_test_ggpk(path: &Path, file_path: &str, data: &[u8]) {
         let (dir_name, file_name) = file_path.split_once('/').unwrap();
         write_test_ggpk_files(path, dir_name, &[(file_name, data)]);
@@ -2143,47 +3044,156 @@ pub(crate) mod tests {
         crate::bundle::pack_uncompressed_bundle(&raw).unwrap()
     }
 
+    fn plan_patch(store: &mut BundleStore, bundle_name: &str, index: &[u8]) -> GgpkPatchPlan {
+        store.capture_index_identity();
+        store
+            .prepare_ggpk_patch(bundle_name, b"new-bundle", index)
+            .unwrap()
+    }
+
     pub(crate) fn patch_test_ggpk(game: &Path, bundle_name: &str, index: &[u8]) -> GgpkBackupMeta {
         let mut store = BundleStore::new(game);
-        let plan = store
-            .prepare_ggpk_patch(bundle_name, b"new-bundle", index)
-            .unwrap();
+        let plan = plan_patch(&mut store, bundle_name, index);
         store.apply_ggpk_patch(&plan).unwrap();
         plan.backup
     }
 
-    pub(crate) fn write_test_ggpk_files(path: &Path, dir_name: &str, files: &[(&str, &[u8])]) {
-        let root_pdir_size = pdir_record_size("", 1);
-        let dir_pdir_size = pdir_record_size(dir_name, files.len());
-        let root_offset = 20u64;
-        let dir_offset = root_offset + root_pdir_size as u64;
-        let mut file_offsets = Vec::with_capacity(files.len());
-        let mut file_records = Vec::with_capacity(files.len());
-        let mut next_offset = dir_offset + dir_pdir_size as u64;
-        for (name, data) in files {
-            let record = file_record(name, data);
-            file_offsets.push(next_offset);
-            next_offset += record.len() as u64;
-            file_records.push(record);
+    pub(crate) fn patch_test_ggpk_flat(
+        game: &Path,
+        bundle_name: &str,
+        index: &[u8],
+    ) -> GgpkBackupMeta {
+        let content = game.join("Content.ggpk");
+        let store = BundleStore::new(game);
+        let bundles2 = ggpk_find_pdir(store.ggpk().unwrap(), "Bundles2")
+            .unwrap()
+            .unwrap();
+        drop(store);
+        let appended_start = fs::metadata(&content).unwrap().len();
+        let index_record = ggpk_file_record("_.index.bin", index, false).unwrap();
+        let bundle_name = format!("{bundle_name}.bundle.bin");
+        let bundle_record = ggpk_file_record(&bundle_name, b"new-bundle", false).unwrap();
+        let bundle_at = appended_start + index_record.len() as u64;
+        let new_bundles2 = bundle_at + bundle_record.len() as u64;
+        let mut entries = bundles2.entries;
+        for entry in &mut entries {
+            if entry.name == "_.index.bin" {
+                entry.offset = appended_start;
+            }
         }
+        entries.push(GgpkPdirEntry {
+            name_hash: ggpk_name_hash(&bundle_name),
+            name: bundle_name,
+            offset: bundle_at,
+        });
+        entries.sort_by_key(|entry| entry.name_hash);
+        let bundles2_record =
+            ggpk_pdir_record("Bundles2", &bundles2.digest, &entries, false).unwrap();
+        let tail = [index_record, bundle_record, bundles2_record].concat();
+        overwrite(&content, appended_start, &tail);
+        let bundles2_offset_pos = bundles2.parent_offset_pos.unwrap();
+        overwrite(&content, bundles2_offset_pos, &new_bundles2.to_le_bytes());
+        GgpkBackupMeta {
+            bundles2_offset_pos,
+            original_bundles2_offset: bundles2.offset,
+            appended_start,
+            appended_end: appended_start + tail.len() as u64,
+            folders: None,
+        }
+    }
 
+    pub(crate) enum Tree<'a> {
+        File(&'a str, &'a [u8]),
+        Dir(&'a str, Vec<Self>),
+    }
+
+    const SPARE_FREE: usize = 256;
+
+    pub(crate) fn write_test_ggpk_tree(path: &Path, root: &Tree<'_>) -> HashMap<String, u64> {
         let mut out = Vec::new();
-        out.write_u32::<LittleEndian>(20).unwrap();
+        out.write_u32::<LittleEndian>(28).unwrap();
         out.extend_from_slice(b"GGPK");
         out.write_u32::<LittleEndian>(3).unwrap();
-        out.write_u64::<LittleEndian>(root_offset).unwrap();
-        write_pdir_record(&mut out, "", &[(dir_name, dir_offset)]);
-        let children = files
-            .iter()
-            .zip(file_offsets)
-            .map(|((name, _), offset)| (*name, offset))
-            .collect::<Vec<_>>();
-        write_pdir_record(&mut out, dir_name, &children);
-        for record in file_records {
-            out.extend_from_slice(&record);
-        }
-
+        out.write_u64::<LittleEndian>(28).unwrap();
+        out.write_u64::<LittleEndian>(0).unwrap();
+        let mut offsets = HashMap::new();
+        put_tree(&mut out, root, "", &mut offsets);
+        let free_at = out.len();
+        out[20..28].copy_from_slice(&(free_at as u64).to_le_bytes());
+        out.extend_from_slice(&free_record(SPARE_FREE, 0));
         fs::write(path, out).unwrap();
+        offsets
+    }
+
+    fn free_record(size: usize, next: u64) -> Vec<u8> {
+        let mut out = Vec::with_capacity(size);
+        out.write_u32::<LittleEndian>(size as u32).unwrap();
+        out.extend_from_slice(b"FREE");
+        out.write_u64::<LittleEndian>(next).unwrap();
+        out.resize(size, 0);
+        out
+    }
+
+    fn put_tree(
+        out: &mut Vec<u8>,
+        node: &Tree<'_>,
+        base: &str,
+        offsets: &mut HashMap<String, u64>,
+    ) -> u64 {
+        let at = out.len();
+        let name = match node {
+            Tree::File(name, data) => {
+                out.extend_from_slice(&file_record(name, data));
+                name
+            }
+            Tree::Dir(name, children) => {
+                let size = pdir_record_size(name, children.len());
+                out.resize(at + size, 0);
+                let path = if base.is_empty() {
+                    (*name).to_string()
+                } else {
+                    format!("{base}/{name}")
+                };
+                let entries = children
+                    .iter()
+                    .map(|child| {
+                        let (Tree::File(child_name, _) | Tree::Dir(child_name, _)) = child;
+                        (*child_name, put_tree(out, child, &path, offsets))
+                    })
+                    .collect::<Vec<_>>();
+                let mut record = Vec::new();
+                write_pdir_record(&mut record, name, &entries);
+                out[at..at + size].copy_from_slice(&record);
+                name
+            }
+        };
+        let path = if base.is_empty() {
+            (*name).to_string()
+        } else {
+            format!("{base}/{name}")
+        };
+        offsets.insert(path, at as u64);
+        at as u64
+    }
+
+    pub(crate) fn write_test_ggpk_files(path: &Path, dir_name: &str, files: &[(&str, &[u8])]) {
+        let mut children = files
+            .iter()
+            .map(|&(name, data)| Tree::File(name, data))
+            .collect::<Vec<_>>();
+        // Every 1.0 install has it, and the standalone patch writes into it.
+        if dir_name == "Bundles2" {
+            children.push(Tree::Dir(
+                "Folders",
+                vec![Tree::File("Data.bundle.bin", b"folder-data")],
+            ));
+        }
+        write_test_ggpk_tree(path, &Tree::Dir("", vec![Tree::Dir(dir_name, children)]));
+    }
+
+    fn test_digest(name: &str) -> [u8; 32] {
+        let hash = hash_fnv1a(name.as_bytes()).to_le_bytes();
+        std::array::from_fn(|i| hash[i % 8] | 0x80)
     }
 
     fn pdir_record_size(name: &str, entries: usize) -> usize {
@@ -2198,7 +3208,7 @@ pub(crate) mod tests {
             .unwrap();
         out.write_u32::<LittleEndian>(children.len() as u32)
             .unwrap();
-        out.extend_from_slice(&[0; 32]);
+        out.extend_from_slice(&test_digest(name));
         out.extend_from_slice(&utf16_nul_bytes(name));
         for (child_name, offset) in children {
             out.write_u32::<LittleEndian>(ggpk_name_hash(child_name))
@@ -2215,7 +3225,7 @@ pub(crate) mod tests {
         out.extend_from_slice(b"FILE");
         out.write_u32::<LittleEndian>((name.len() + 1) as u32)
             .unwrap();
-        out.extend_from_slice(&[0; 32]);
+        out.extend_from_slice(&test_digest(name));
         out.extend_from_slice(&name_bytes);
         out.extend_from_slice(data);
         out

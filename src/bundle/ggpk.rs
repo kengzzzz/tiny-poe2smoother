@@ -1,4 +1,4 @@
-use super::hashing::murmur2_32;
+use super::hashing::{hash_fnv1a, murmur2_32};
 use crate::backup::GgpkBackupMeta;
 use anyhow::{Context, Result, anyhow, bail};
 use byteorder::{LittleEndian, ReadBytesExt, WriteBytesExt};
@@ -45,6 +45,49 @@ pub(super) struct GgpkPatchPlan {
     pub(super) backup: GgpkBackupMeta,
     pub(super) append_bytes: Vec<u8>,
     pub(super) new_bundles2_offset: u64,
+    /// Bytes the plan was built from, checked again right before the append.
+    pub(super) unchanged: Vec<(u64, Vec<u8>)>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct GgpkIndexIdentity {
+    pub(super) bundles2_offset_pos: u64,
+    pub(super) bundles2_offset: u64,
+    pub(super) index_offset: u64,
+    /// Size, tag, name length and stored digest of the index record.
+    pub(super) index_header: [u8; 44],
+}
+
+pub(super) fn ggpk_index_identity(ggpk: &GgpkArchive) -> Result<GgpkIndexIdentity> {
+    let bundles2 = ggpk_find_pdir(ggpk, "Bundles2")?.context("Bundles2 directory not found")?;
+    let bundles2_offset_pos = bundles2
+        .parent_offset_pos
+        .context("Bundles2 has no parent pointer")?;
+    let index_offset = bundles2
+        .entries
+        .iter()
+        .find(|entry| entry.name.eq_ignore_ascii_case("_.index.bin"))
+        .map(|entry| entry.offset)
+        .context("Bundles2/_.index.bin is missing")?;
+    let index_header = usize::try_from(index_offset)
+        .ok()
+        .and_then(|start| ggpk.mmap.get(start..start.checked_add(44)?))
+        .and_then(|bytes| <[u8; 44]>::try_from(bytes).ok())
+        .filter(|header| header[4..8] == *b"FILE")
+        .context("Bundles2/_.index.bin is not a file")?;
+    Ok(GgpkIndexIdentity {
+        bundles2_offset_pos,
+        bundles2_offset: bundles2.offset,
+        index_offset,
+        index_header,
+    })
+}
+
+pub(super) fn ggpk_record_bytes(ggpk: &GgpkArchive, offset: u64) -> Option<&[u8]> {
+    let (size, _) = record_header(ggpk.mmap.as_ref(), offset)?;
+    let start = usize::try_from(offset).ok()?;
+    ggpk.mmap
+        .get(start..start.checked_add(usize::try_from(size).ok()?)?)
 }
 
 #[derive(Debug, Clone)]
@@ -351,28 +394,172 @@ pub(super) fn ggpk_records_freed(ggpk: &GgpkArchive, offsets: &[u64]) -> bool {
     })
 }
 
-/// True when cutting at `tail_start` could lose data. Only our three records may sit there.
-pub(super) fn ggpk_tail_in_use(ggpk: &GgpkArchive, tail_start: u64) -> bool {
+/// True when cutting at `meta.appended_start` could lose data.
+pub(super) fn ggpk_tail_in_use(ggpk: &GgpkArchive, meta: &GgpkBackupMeta) -> bool {
+    let cut = meta.appended_start;
+    match our_tail(ggpk, meta) {
+        Tail::Foreign => true,
+        Tail::Ours => live_crosses(ggpk, cut),
+        // A tool can append a live file inside the declared length of a record a killed Apply cut.
+        Tail::Partial => live_crosses(ggpk, cut) || tree_reaches(ggpk, cut),
+    }
+}
+
+enum Tail {
+    Ours,
+    /// Ours as far as it goes, but cut, zero-filled, or holding other data.
+    Partial,
+    Foreign,
+}
+
+struct OurRecord {
+    tag: &'static [u8; 4],
+    name: fn(&str) -> bool,
+    digest: Option<[u8; 32]>,
+    hash: Option<u64>,
+}
+
+fn our_records(meta: &GgpkBackupMeta) -> Vec<OurRecord> {
+    let index = |name: &str| name.eq_ignore_ascii_case("_.index.bin");
+    let bundles2 = OurRecord {
+        tag: b"PDIR",
+        name: |name| name == "Bundles2",
+        digest: None,
+        hash: None,
+    };
+    match meta.folders {
+        None => vec![
+            OurRecord {
+                tag: b"FILE",
+                name: index,
+                digest: Some([0; 32]),
+                hash: None,
+            },
+            OurRecord {
+                tag: b"FILE",
+                name: is_generated_bundle,
+                digest: Some([0; 32]),
+                hash: None,
+            },
+            bundles2,
+        ],
+        Some(folders) => vec![
+            OurRecord {
+                tag: b"FILE",
+                name: index,
+                digest: Some(folders.original_index_digest),
+                hash: Some(folders.index_hash),
+            },
+            OurRecord {
+                tag: b"FILE",
+                name: is_generated_bundle,
+                digest: Some([0; 32]),
+                hash: Some(folders.bundle_hash),
+            },
+            OurRecord {
+                tag: b"PDIR",
+                name: |name| name.eq_ignore_ascii_case("Folders"),
+                digest: None,
+                hash: None,
+            },
+            bundles2,
+        ],
+    }
+}
+
+fn our_tail(ggpk: &GgpkArchive, meta: &GgpkBackupMeta) -> Tail {
     let data = ggpk.mmap.as_ref();
     let len = data.len() as u64;
+    let mut offset = meta.appended_start;
+    let mut hashes_match = true;
+    for (position, record) in our_records(meta).iter().enumerate() {
+        let rest = usize::try_from(offset)
+            .ok()
+            .and_then(|start| data.get(start..))
+            .unwrap_or_default();
+        if rest.iter().all(|&byte| byte == 0) {
+            return Tail::Partial;
+        }
+        let Some((size, tag)) = record_header(data, offset) else {
+            return if position == 0 {
+                Tail::Foreign
+            } else {
+                Tail::Partial
+            };
+        };
+        let end = offset.saturating_add(size);
+        if &tag != record.tag || size < 8 || end > meta.appended_end {
+            return Tail::Foreign;
+        }
+        // Only the bytes a cut left can be compared.
+        if let Some(digest) = &record.digest
+            && rest
+                .get(12..)
+                .unwrap_or_default()
+                .iter()
+                .zip(digest)
+                .any(|(stored, ours)| stored != ours)
+        {
+            return Tail::Foreign;
+        }
+        let complete = end <= len;
+        match ggpk_record_name(ggpk, offset) {
+            Ok(name) if (record.name)(&name) => {}
+            Ok(_) => return Tail::Foreign,
+            Err(_) if complete => return Tail::Foreign,
+            Err(_) => return Tail::Partial,
+        }
+        if !complete {
+            return Tail::Partial;
+        }
+        if let Some(hash) = record.hash {
+            let Ok(Some(span)) = ggpk_file_at(ggpk, offset) else {
+                return Tail::Foreign;
+            };
+            hashes_match &= hash_fnv1a(&data[span.begin..span.begin + span.len]) == hash;
+        }
+        offset = end;
+    }
+    match (offset == len, hashes_match) {
+        (true, true) => Tail::Ours,
+        (true, false) => Tail::Partial,
+        (false, _) => Tail::Foreign,
+    }
+}
+
+fn header_root(children: &[(u64, u64, [u8; 4])]) -> Option<u64> {
+    let mut pdirs = children.iter().filter(|&&(_, _, tag)| &tag == b"PDIR");
+    let (Some(&(root, _, _)), None) = (pdirs.next(), pdirs.next()) else {
+        return None;
+    };
+    Some(root)
+}
+
+/// Checks only the records Apply and Restore rewrite.
+fn live_crosses(ggpk: &GgpkArchive, cut: u64) -> bool {
+    let data = ggpk.mmap.as_ref();
     let crosses = |offset: u64| {
-        offset >= tail_start
-            || record_header(data, offset)
-                .is_none_or(|(size, _)| offset.saturating_add(size) > tail_start)
+        offset >= cut
+            || record_header(data, offset).is_none_or(|(size, _)| offset.saturating_add(size) > cut)
+    };
+    let any_crosses = |offset: u64| {
+        ggpk_pdir_at(ggpk, offset)
+            .ok()
+            .flatten()
+            .is_none_or(|pdir| pdir.entries.iter().any(|entry| crosses(entry.offset)))
     };
 
     let Some(children) = header_children(data) else {
         return true;
     };
-    if children.iter().any(|&(_, end, _)| end > tail_start)
-        || free_spans(data).is_none_or(|free| free.iter().any(|&(_, end)| end > tail_start))
+    let Some(root) = header_root(&children) else {
+        return true;
+    };
+    if children.iter().any(|&(_, end, _)| end > cut)
+        || free_spans(data).is_none_or(|free| free.iter().any(|&(_, end)| end > cut))
     {
         return true;
     }
-    let mut pdirs = children.iter().filter(|&&(_, _, tag)| &tag == b"PDIR");
-    let (Some(&(root, _, _)), None) = (pdirs.next(), pdirs.next()) else {
-        return true;
-    };
     let Some(root) = ggpk_pdir_at(ggpk, root).ok().flatten() else {
         return true;
     };
@@ -391,45 +578,81 @@ pub(super) fn ggpk_tail_in_use(ggpk: &GgpkArchive, tail_start: u64) -> bool {
         let Some(pdir) = ggpk_pdir_at(ggpk, entry.offset).ok().flatten() else {
             return true;
         };
-        if pdir.entries.iter().any(|entry| crosses(entry.offset)) {
+        if pdir.entries.iter().any(|entry| {
+            crosses(entry.offset)
+                || (entry.name.eq_ignore_ascii_case("Folders") && any_crosses(entry.offset))
+        }) {
             return true;
         }
     }
+    false
+}
 
-    let expected: [fn(&[u8; 4], &str) -> bool; 3] = [
-        |tag, name| tag == b"FILE" && name.eq_ignore_ascii_case("_.index.bin"),
-        |tag, name| tag == b"FILE" && is_generated_bundle(name),
-        |tag, name| tag == b"PDIR" && name == "Bundles2",
-    ];
-    let mut offset = tail_start;
-    for matches in expected {
-        if offset >= len {
-            return false;
-        }
-        // A killed Apply can leave a cut or zero-filled record.
-        let Some((size, tag)) = record_header(data, offset) else {
-            return offset == tail_start;
-        };
-        if size == 0 && tag == [0; 4] {
-            return data[offset as usize..].iter().any(|&byte| byte != 0);
-        }
-        if (&tag != b"FILE" && &tag != b"PDIR") || size < 8 {
-            return true;
-        }
-        // Only our FILE records have an all-zero digest.
-        let digest = data.get(offset as usize + 12..).unwrap_or_default();
-        if &tag == b"FILE" && digest.iter().take(32).any(|&byte| byte != 0) {
-            return true;
-        }
-        let complete = offset.saturating_add(size) <= len;
-        match ggpk_record_name(ggpk, offset) {
-            Ok(name) if matches(&tag, &name) => {}
-            Ok(_) => return true,
-            Err(_) => return complete,
-        }
-        offset = offset.saturating_add(size);
+/// Walks every directory the root reaches. Any error counts as in use.
+fn tree_reaches(ggpk: &GgpkArchive, cut: u64) -> bool {
+    let Some(root) = header_children(ggpk.mmap.as_ref())
+        .as_deref()
+        .and_then(header_root)
+    else {
+        return true;
+    };
+    pdir_reaches(ggpk, root, cut, &mut Vec::new(), &mut HashSet::new()).unwrap_or(true)
+}
+
+fn pdir_reaches(
+    ggpk: &GgpkArchive,
+    offset: u64,
+    cut: u64,
+    ancestors: &mut Vec<u64>,
+    walked: &mut HashSet<u64>,
+) -> Result<bool> {
+    check_traversal_offset(ggpk, offset, ancestors)?;
+    if !walked.insert(offset) {
+        return Ok(false);
     }
-    offset < len
+    let data = ggpk.mmap.as_ref();
+    let mut cursor = Cursor::new(data);
+    cursor.set_position(offset);
+    let size = u64::from(cursor.read_u32::<LittleEndian>()?);
+    if read_ggpk_record_tag(&mut cursor)? != "PDIR" {
+        bail!("GGPK record at {offset} is not a directory");
+    }
+    let end = offset.saturating_add(size);
+    if offset >= cut || end > cut {
+        return Ok(true);
+    }
+    let _name_length = cursor.read_u32::<LittleEndian>()?;
+    let count = u64::from(cursor.read_u32::<LittleEndian>()?);
+    cursor.seek(SeekFrom::Current(32))?;
+    read_ggpk_string(&mut cursor, ggpk.use_utf32())?;
+    let entries = cursor.position();
+    if entries.saturating_add(count * 12) > end {
+        bail!("GGPK directory at {offset} lists more entries than it holds");
+    }
+    ancestors.push(offset);
+    let result = (|| {
+        for slot in 0..count {
+            let child = u64_at(data, entries + slot * 12 + 4)
+                .context("GGPK directory entry is outside Content.ggpk")?;
+            let (child_size, tag) = record_header(data, child)
+                .with_context(|| format!("GGPK record offset {child} is outside Content.ggpk"))?;
+            if child >= cut || child.saturating_add(child_size) > cut {
+                return Ok(true);
+            }
+            match &tag {
+                b"PDIR" => {
+                    if pdir_reaches(ggpk, child, cut, ancestors, walked)? {
+                        return Ok(true);
+                    }
+                }
+                b"FILE" => {}
+                _ => bail!("GGPK directory at {offset} lists a record that is not live"),
+            }
+        }
+        Ok(false)
+    })();
+    ancestors.pop();
+    result
 }
 
 fn check_traversal_offset(ggpk: &GgpkArchive, offset: u64, ancestors: &[u64]) -> Result<()> {
@@ -756,11 +979,24 @@ mod tests {
         (bytes, offsets)
     }
 
+    fn flat_meta(appended_start: u64) -> GgpkBackupMeta {
+        GgpkBackupMeta {
+            bundles2_offset_pos: 0,
+            original_bundles2_offset: 0,
+            appended_start,
+            appended_end: u64::MAX,
+            folders: None,
+        }
+    }
+
     fn tail_in_use(bytes: &[u8], tail_start: u64) -> bool {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("Content.ggpk");
         fs::write(&path, bytes).unwrap();
-        ggpk_tail_in_use(&GgpkArchive::from_file(&path).unwrap(), tail_start)
+        ggpk_tail_in_use(
+            &GgpkArchive::from_file(&path).unwrap(),
+            &flat_meta(tail_start),
+        )
     }
 
     #[test]
@@ -858,7 +1094,10 @@ mod tests {
         );
         assert!(ggpk_find_pdir(&archive, "Bundles2").unwrap().is_some());
         assert!(ggpk_pdir_at(&archive, 28).is_err());
-        assert!(ggpk_tail_in_use(&archive, archive.mmap.len() as u64 - 8));
+        assert!(ggpk_tail_in_use(
+            &archive,
+            &flat_meta(archive.mmap.len() as u64 - 8)
+        ));
     }
 
     #[test]

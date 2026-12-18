@@ -9,8 +9,10 @@ const MAGIC: u32 = 0x4B425332; // "2SBK"
 const VERSION: u32 = 2;
 const APP_NAME: &str = env!("CARGO_PKG_NAME");
 const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
+// v2 meta keeps the v1 name so an older app fails on the new magic and keeps the backup.
 const GGPK_META_PATH: &str = "__tiny_poe2smoother/ggpk-meta-v1";
 const GGPK_META_MAGIC: u32 = 0x4D475032; // "2PGM"
+const GGPK_META_V2_MAGIC: u32 = 0x4D475033; // "3PGM"
 
 #[derive(Debug, Clone)]
 pub struct BackupEntry {
@@ -29,6 +31,28 @@ pub struct GgpkBackupMeta {
     pub original_bundles2_offset: u64,
     pub appended_start: u64,
     pub appended_end: u64,
+    /// `None` for the flat layout, where our bundle sits directly in Bundles2.
+    pub folders: Option<GgpkFoldersMeta>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GgpkFoldersMeta {
+    pub original_folders_offset: u64,
+    pub original_folders_digest: [u8; 32],
+    pub original_index_digest: [u8; 32],
+    /// FNV-1a 64 of the data we wrote, since the copied digests can't tell our records apart.
+    pub index_hash: u64,
+    pub bundle_hash: u64,
+}
+
+#[derive(Debug)]
+pub(crate) struct OperationLock(fs::File);
+
+impl Drop for OperationLock {
+    // A child process forked before its exec shares the handle, so closing ours keeps the lock.
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
 }
 
 impl BackupStore {
@@ -56,7 +80,7 @@ impl BackupStore {
     }
 
     /// Hold the handle until done. Never delete the lock file.
-    pub(crate) fn lock(&self) -> Result<fs::File> {
+    pub(crate) fn lock(&self) -> Result<OperationLock> {
         let path = self.path.with_extension("lock");
         let open = || {
             if let Some(parent) = path.parent() {
@@ -85,7 +109,7 @@ impl BackupStore {
                 anyhow::Error::new(err).context(format!("failed to lock {}", path.display()))
             }
         })?;
-        Ok(file)
+        Ok(OperationLock(file))
     }
 
     pub fn remove(&self) -> Result<()> {
@@ -285,25 +309,53 @@ pub fn ggpk_backup_meta(entries: &[BackupEntry]) -> Result<Option<GgpkBackupMeta
 
 fn encode_ggpk_meta(meta: GgpkBackupMeta) -> Result<Vec<u8>> {
     let mut out = Vec::new();
-    out.write_u32::<LittleEndian>(GGPK_META_MAGIC)?;
+    out.write_u32::<LittleEndian>(if meta.folders.is_some() {
+        GGPK_META_V2_MAGIC
+    } else {
+        GGPK_META_MAGIC
+    })?;
     out.write_u64::<LittleEndian>(meta.bundles2_offset_pos)?;
     out.write_u64::<LittleEndian>(meta.original_bundles2_offset)?;
     out.write_u64::<LittleEndian>(meta.appended_start)?;
     out.write_u64::<LittleEndian>(meta.appended_end)?;
+    if let Some(folders) = meta.folders {
+        out.write_u64::<LittleEndian>(folders.original_folders_offset)?;
+        out.extend_from_slice(&folders.original_folders_digest);
+        out.extend_from_slice(&folders.original_index_digest);
+        out.write_u64::<LittleEndian>(folders.index_hash)?;
+        out.write_u64::<LittleEndian>(folders.bundle_hash)?;
+    }
     Ok(out)
 }
 
 fn decode_ggpk_meta(bytes: &[u8]) -> Result<GgpkBackupMeta> {
     let mut cursor = Cursor::new(bytes);
-    if cursor.read_u32::<LittleEndian>()? != GGPK_META_MAGIC {
+    let magic = cursor.read_u32::<LittleEndian>()?;
+    if magic != GGPK_META_MAGIC && magic != GGPK_META_V2_MAGIC {
         bail!("backup contains invalid GGPK metadata");
     }
-    Ok(GgpkBackupMeta {
+    let mut meta = GgpkBackupMeta {
         bundles2_offset_pos: cursor.read_u64::<LittleEndian>()?,
         original_bundles2_offset: cursor.read_u64::<LittleEndian>()?,
         appended_start: cursor.read_u64::<LittleEndian>()?,
         appended_end: cursor.read_u64::<LittleEndian>()?,
-    })
+        folders: None,
+    };
+    if magic == GGPK_META_V2_MAGIC {
+        let original_folders_offset = cursor.read_u64::<LittleEndian>()?;
+        let mut original_folders_digest = [0; 32];
+        cursor.read_exact(&mut original_folders_digest)?;
+        let mut original_index_digest = [0; 32];
+        cursor.read_exact(&mut original_index_digest)?;
+        meta.folders = Some(GgpkFoldersMeta {
+            original_folders_offset,
+            original_folders_digest,
+            original_index_digest,
+            index_hash: cursor.read_u64::<LittleEndian>()?,
+            bundle_hash: cursor.read_u64::<LittleEndian>()?,
+        });
+    }
+    Ok(meta)
 }
 
 fn read_entries(path: &Path) -> Result<Vec<BackupEntry>> {
@@ -738,19 +790,69 @@ mod tests {
             path: temp.path().join("poe2.bak"),
         };
         let game = temp.path().join("game");
-        let meta = GgpkBackupMeta {
+        let flat = GgpkBackupMeta {
             bundles2_offset_pos: 11,
             original_bundles2_offset: 22,
             appended_start: 33,
             appended_end: 44,
+            folders: None,
+        };
+        let in_folders = GgpkBackupMeta {
+            folders: Some(GgpkFoldersMeta {
+                original_folders_offset: 55,
+                original_folders_digest: [6; 32],
+                original_index_digest: [7; 32],
+                index_hash: 88,
+                bundle_hash: 99,
+            }),
+            ..flat
         };
 
-        store.ensure_ggpk_backup_meta(&game, meta).unwrap();
+        for meta in [flat, in_folders] {
+            store.ensure_ggpk_backup_meta(&game, meta).unwrap();
 
-        let entries = store.entries().unwrap();
-        assert_eq!(ggpk_backup_meta(&entries).unwrap(), Some(meta));
-        // The meta entry is bookkeeping, not a restored game file.
-        assert_eq!(store.restore(&entries, &game, false).unwrap(), 0);
-        assert!(!store.has_backup());
+            let entries = store.entries().unwrap();
+            assert_eq!(ggpk_backup_meta(&entries).unwrap(), Some(meta));
+            // The meta entry is bookkeeping, not a restored game file.
+            assert_eq!(store.restore(&entries, &game, false).unwrap(), 0);
+            assert!(!store.has_backup());
+        }
+    }
+
+    fn decode_like_0_10(bytes: &[u8]) -> Result<[u64; 4]> {
+        let mut cursor = Cursor::new(bytes);
+        if cursor.read_u32::<LittleEndian>()? != 0x4D475032 {
+            bail!("backup contains invalid GGPK metadata");
+        }
+        Ok([(); 4].map(|()| cursor.read_u64::<LittleEndian>().unwrap()))
+    }
+
+    #[test]
+    fn an_older_app_cannot_read_the_folders_meta() {
+        assert_eq!(GGPK_META_PATH, "__tiny_poe2smoother/ggpk-meta-v1");
+        let flat = GgpkBackupMeta {
+            bundles2_offset_pos: 1,
+            original_bundles2_offset: 2,
+            appended_start: 3,
+            appended_end: 4,
+            folders: None,
+        };
+        let in_folders = GgpkBackupMeta {
+            folders: Some(GgpkFoldersMeta {
+                original_folders_offset: 5,
+                original_folders_digest: [6; 32],
+                original_index_digest: [7; 32],
+                index_hash: 8,
+                bundle_hash: 9,
+            }),
+            ..flat
+        };
+
+        let old = encode_ggpk_meta(flat).unwrap();
+        assert_eq!(decode_like_0_10(&old).unwrap(), [1, 2, 3, 4]);
+        assert_eq!(decode_ggpk_meta(&old).unwrap(), flat);
+        let new = encode_ggpk_meta(in_folders).unwrap();
+        assert!(decode_like_0_10(&new).is_err());
+        assert_eq!(decode_ggpk_meta(&new).unwrap(), in_folders);
     }
 }

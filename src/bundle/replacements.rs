@@ -24,7 +24,8 @@ pub fn apply_bundle_replacements(
     let mut touched = Vec::new();
     let custom_prefix = match store.layout {
         InstallLayout::LooseBundles => "TinyPoe2Smoother/",
-        InstallLayout::ContentGgpk => "TinyPoe2Smoother_",
+        // The standalone launcher prunes Bundles2 but skips Folders while its digest matches.
+        InstallLayout::ContentGgpk => "Folders/TinyPoe2Smoother_",
     };
     let custom_bundle_index = index.create_custom_bundle(custom_prefix)?;
     let custom_bundle_name = index.bundles[custom_bundle_index as usize].name.clone();

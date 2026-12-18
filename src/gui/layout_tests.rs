@@ -146,6 +146,10 @@ fn nothing_runs_past_the_right_edge_at_min_size() {
         "another tool".to_string(),
         in_state(PatchState::ForeignEdit),
     ));
+    cases.push((
+        "damaged patch".to_string(),
+        in_state(PatchState::PatchDamaged),
+    ));
 
     let right = f64::from(MIN[0]) + 0.5;
     let mut overflow = Vec::new();
@@ -375,6 +379,29 @@ fn apply_waits_for_a_repair_when_the_backup_is_missing() {
         harness.run_steps(40);
         harness.get_by_label(hint);
     }
+}
+
+#[test]
+fn a_damaged_patch_offers_restore_and_apply() {
+    let mut footer = harness(in_state(PatchState::PatchDamaged), DEFAULT);
+    footer.get_by_label("Patch damaged");
+    let steps = repair_steps(InstallLayout::ContentGgpk);
+    let banner = format!(
+        "Part of the patch is missing. Click Restore. If Restore fails, r{}",
+        &steps[1..]
+    );
+    footer.get(by().label(&banner).role(Role::Label));
+    assert!(!footer.get_by_label("Apply").accesskit_node().is_disabled());
+    assert!(
+        !footer
+            .get_by_label("Restore")
+            .accesskit_node()
+            .is_disabled()
+    );
+
+    footer.get_by_label("Apply").click();
+    footer.run_steps(4);
+    footer.get_by_label("This replaces the current patch.");
 }
 
 #[test]

@@ -11,6 +11,8 @@
 ### Fixes
 - Mark objects on the minimap: more exits and portals get a marker, along with a waypoint, a Breach stabiliser and the shards in the Simulacrum that had none. The return portal in the Seething Chyme gets its marker only once the portal appears.
 - The app now notices when another tool changed the game files and shows how to repair them. Before, it could show the wrong status, and Restore could bring back outdated game files.
+- Standalone client: patches now stay applied when the game starts. On game version 1.0 the launcher undid them.
+- Standalone client: when a game update removes part of a patch, the app now says so and shows how to fix it.
 
 ## 0.10.0 - 2026-12-15
 

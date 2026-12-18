@@ -173,6 +173,13 @@ fn draw_install_row(app: &mut GuiApp, ui: &mut egui::Ui) {
 fn install_warning(status: &AppStatus) -> Option<(Cow<'static, str>, egui::Color32)> {
     match status.patch_state {
         PatchState::Clean | PatchState::Patched => None,
+        PatchState::PatchDamaged => Some((
+            "Part of the patch is missing. Click Restore. If Restore fails, run PackCheck.exe \
+             in the game folder. Then start the launcher and let it finish. \
+             Close the launcher and the game, then reopen this app."
+                .into(),
+            palette::WARNING,
+        )),
         PatchState::StaleBackup => Some((
             "Not patched, but an old backup is left over. Apply replaces it and Restore removes it."
                 .into(),
@@ -1165,11 +1172,12 @@ fn draw_apply_summary(app: &GuiApp, ui: &mut egui::Ui) {
     let total: usize = counts.iter().sum();
     ui.label(theme::heading_text(&apply_heading(total)));
     ui.add_space(6.0);
-    let note = if app
-        .status
-        .as_ref()
-        .is_some_and(|status| status.patch_state == PatchState::Patched)
-    {
+    let note = if app.status.as_ref().is_some_and(|status| {
+        matches!(
+            status.patch_state,
+            PatchState::Patched | PatchState::PatchDamaged
+        )
+    }) {
         "This replaces the current patch."
     } else {
         "The game files are backed up first."
@@ -1235,6 +1243,7 @@ fn patch_state_pill(state: PatchState) -> (&'static str, egui::Color32) {
     match state {
         PatchState::Clean => ("Not patched", palette::NEUTRAL),
         PatchState::Patched => ("Patched", palette::SUCCESS),
+        PatchState::PatchDamaged => ("Patch damaged", palette::WARNING),
         PatchState::StaleBackup => ("Old backup", palette::WARNING),
         PatchState::PatchedMissingBackup => ("Backup missing", palette::ERROR),
         PatchState::OtherInstallBackup => ("Other install", palette::WARNING),

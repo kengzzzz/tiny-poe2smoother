@@ -384,6 +384,10 @@ impl BundleIndex {
         pack_uncompressed_bundle(&self.raw_decompressed)
     }
 
+    pub fn bundle_names(&self) -> impl Iterator<Item = &str> {
+        self.bundles.iter().map(|bundle| bundle.name.as_str())
+    }
+
     pub fn has_bundle_prefix(&self, prefix: &str) -> bool {
         self.bundles
             .iter()

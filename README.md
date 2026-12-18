@@ -69,7 +69,7 @@ Then run `poe2smoother`.
 
 - Apply and Restore are blocked while Path of Exile 2 is running. Only one app window can apply or restore at a time.
 - The backup lives in `tiny-poe2smoother/poe2.bak` under your local app data folder.
-- If the game crashes or won't start, click **Restore** (if it is available). Then verify the game files in Steam, or on the standalone client run `PackCheck.exe` in the game folder and start the game. The standalone launcher alone doesn't repair game files.
+- If the game crashes or won't start, click **Restore** (if it is available). Then verify the game files in Steam, or on the standalone client run `PackCheck.exe` in the game folder, then start the launcher and let it finish. The standalone launcher alone doesn't repair game files.
 - If another tool changed the game files, Apply and Restore stay off. Repair the game files as in the line above, then close the game and reopen the app. After a repair, **Restore** only cleans up an old backup.
 - If a game update changes the bundle layout, the app may refuse to patch until tiny-poe2smoother is updated.
 
