@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.11.0 - 2026-12-18
 
 ### Changes
 - New in Items and UI: "Hide loading screen art". Loading screens show black in place of the area picture. Check Tip, Area name, or Gears to hide the tip, the area name, or the spinning gears too. With all three checked, the screen stays fully black while loading. Loading takes as long as before.
