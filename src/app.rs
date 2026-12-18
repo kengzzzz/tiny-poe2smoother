@@ -36,7 +36,7 @@ pub fn repair_steps(layout: InstallLayout) -> &'static str {
         InstallLayout::LooseBundles => "Verify the game files in Steam. Then reopen this app.",
         InstallLayout::ContentGgpk => {
             "Run PackCheck.exe in the game folder. Then start the launcher and let it finish. \
-             Close the game and reopen this app."
+             Close the launcher and the game, then reopen this app."
         }
     }
 }

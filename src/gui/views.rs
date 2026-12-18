@@ -186,7 +186,8 @@ fn install_warning(status: &AppStatus) -> Option<(Cow<'static, str>, egui::Color
                 }
                 InstallLayout::ContentGgpk => {
                     "Patched, but the backup is missing. Run PackCheck.exe in the game folder. \
-                     Then start the launcher and let it finish. Close the game and reopen this app."
+                     Then start the launcher and let it finish. \
+                     Close the launcher and the game, then reopen this app."
                 }
             }
             .into(),
@@ -211,7 +212,8 @@ fn install_warning(status: &AppStatus) -> Option<(Cow<'static, str>, egui::Color
                 }
                 InstallLayout::ContentGgpk => {
                     "Another tool changed the game files. Run PackCheck.exe in the game folder. \
-                     Then start the launcher and let it finish. Close the game and reopen this app."
+                     Then start the launcher and let it finish. \
+                     Close the launcher and the game, then reopen this app."
                 }
             }
             .into(),
