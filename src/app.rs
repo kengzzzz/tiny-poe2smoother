@@ -267,10 +267,7 @@ fn apply_under_lock(
     // The game may have started while the patch set was built.
     ensure_game_not_running(&game_dir)?;
 
-    let steam = store.layout == InstallLayout::LooseBundles;
-    if steam {
-        crate::backup::show_loading_video(&game_dir)?;
-    }
+    show_loading_video(&store)?;
 
     if patch_state.has_stale_backup() {
         backup.remove().with_context(|| {
@@ -327,22 +324,19 @@ fn apply_under_lock(
         anyhow!("failed to write generated bundle to {write_target}.\n  Cause: {err:#}{hint}")
     })?;
 
-    let hide_gears = steam
-        && request.patches.contains(&PatchId::LoadingScreen)
+    let hide_gears = request.patches.contains(&PatchId::LoadingScreen)
         && request
             .params
             .options
             .enabled(PatchId::LoadingScreen, "gears");
     let gears_note = if hide_gears {
-        crate::backup::hide_loading_video(&game_dir)
-            .err()
-            .map(|err| {
-                if err.kind() == std::io::ErrorKind::NotFound {
-                    GEARS_VIDEO_MISSING
-                } else {
-                    GEARS_STILL_SHOW
-                }
-            })
+        hide_loading_video(&store).err().map(|err| {
+            if err.kind() == std::io::ErrorKind::NotFound {
+                GEARS_VIDEO_MISSING
+            } else {
+                GEARS_STILL_SHOW
+            }
+        })
     } else {
         None
     };
@@ -391,9 +385,7 @@ fn restore_under_lock(game_dir: PathBuf, backup: &BackupStore) -> Result<Restore
             );
         }
         if !patched {
-            if store.layout == InstallLayout::LooseBundles {
-                crate::backup::show_loading_video(&game_dir)?;
-            }
+            show_loading_video(&store)?;
             trim_stale_ggpk_tail(&mut store, &entries)?;
             crate::backup::remove_generated_bundles(&game_dir)?;
             backup.remove().with_context(|| {
@@ -441,6 +433,7 @@ fn restore_under_lock(game_dir: PathBuf, backup: &BackupStore) -> Result<Restore
             if original_is_patched {
                 bail!("the backup points at an index that is already patched.\n  {GGPK_REPAIR}");
             }
+            show_loading_video(&store)?;
             let index_display_path = store.index_display_path();
             store
                 .restore_ggpk_backup(meta, live_bundles2_offset)
@@ -450,7 +443,7 @@ fn restore_under_lock(game_dir: PathBuf, backup: &BackupStore) -> Result<Restore
             store.remove_legacy_overlay_files()?;
             1
         } else {
-            crate::backup::show_loading_video(&game_dir)?;
+            show_loading_video(&store)?;
             0
         };
         restored_ggpk_index
@@ -468,6 +461,20 @@ fn restore_under_lock(game_dir: PathBuf, backup: &BackupStore) -> Result<Restore
         restored_files,
         backup_removed: restored_files > 0,
     })
+}
+
+fn show_loading_video(store: &BundleStore) -> Result<()> {
+    match store.layout {
+        InstallLayout::LooseBundles => crate::backup::show_loading_video(&store.game_dir),
+        InstallLayout::ContentGgpk => store.show_ggpk_loading_video(),
+    }
+}
+
+fn hide_loading_video(store: &BundleStore) -> std::io::Result<()> {
+    match store.layout {
+        InstallLayout::LooseBundles => crate::backup::hide_loading_video(&store.game_dir),
+        InstallLayout::ContentGgpk => store.hide_ggpk_loading_video(),
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -1999,7 +2006,7 @@ mod tests {
     }
 
     #[test]
-    fn standalone_leaves_the_loading_video_alone() {
+    fn standalone_leaves_loose_video_files_alone() {
         let temp = tempfile::tempdir().unwrap();
         let game = temp.path().join("game");
         write_loading_fixture(&game, InstallLayout::ContentGgpk);
@@ -2010,8 +2017,9 @@ mod tests {
             for gears in [true, false] {
                 let report =
                     apply_patches_with_store(loading_request(&game, gears), &backup).unwrap();
-                assert_eq!(report.changed_files, 1, "gears {gears}");
-                assert_eq!(report.gears_note, None);
+                assert_eq!(report.changed_files, if gears { 5 } else { 1 });
+                // This Content.ggpk has no Art folder.
+                assert_eq!(report.gears_note, gears.then_some(GEARS_VIDEO_MISSING));
                 assert!(is_patched(&game));
                 assert_eq!(video_files(&game), files, "{name} gears {gears}");
             }
@@ -2034,6 +2042,294 @@ mod tests {
                 .backup_removed
         );
         assert_eq!(video_files(&game), hidden());
+    }
+
+    const GGPK_SHOWN: [u32; 2] = [0xf3f0dc03, 0xf3f0dc03];
+    const GGPK_HIDDEN: [u32; 2] = [0xf3f0dc02, 0xf3f0dc03];
+
+    /// Adds Art like the 1.0 file. Returns where each Loading.bk2 name hash sits, main Art first.
+    fn with_ggpk_videos(game: &Path) -> [u64; 2] {
+        use crate::bundle::store_tests::{
+            MAIN_VIDEOS, read_ggpk_file, write_test_ggpk_with_videos,
+        };
+        let files = ["_.index.bin", "Base.bundle.bin"]
+            .map(|name| (name, read_ggpk_file(game, &format!("Bundles2/{name}"))));
+        let entries = files
+            .each_ref()
+            .map(|(name, bytes)| (*name, bytes.as_slice()));
+        write_test_ggpk_with_videos(&game.join("Content.ggpk"), &entries, &MAIN_VIDEOS, true)
+            .map(Option::unwrap)
+    }
+
+    fn ggpk_video(game: &Path, slots: [u64; 2]) -> [u32; 2] {
+        let content = game.join("Content.ggpk");
+        slots.map(|at| crate::bundle::store_tests::name_hash_at(&content, at))
+    }
+
+    fn hide_ggpk_video(game: &Path) {
+        BundleStore::new(game).hide_ggpk_loading_video().unwrap();
+    }
+
+    fn set_content_read_only(game: &Path, read_only: bool) {
+        let content = game.join("Content.ggpk");
+        let mut permissions = fs::metadata(&content).unwrap().permissions();
+        permissions.set_readonly(read_only);
+        fs::set_permissions(&content, permissions).unwrap();
+    }
+
+    #[test]
+    fn standalone_gears_hide_the_video_and_restore_puts_every_byte_back() {
+        let temp = tempfile::tempdir().unwrap();
+        let game = temp.path().join("game");
+        let source = write_loading_fixture(&game, InstallLayout::ContentGgpk);
+        let slots = with_ggpk_videos(&game);
+        let original = fs::read(&source).unwrap();
+        let backup = BackupStore::for_path(temp.path().join("poe2.bak"));
+
+        let report = apply_patches_with_store(loading_request(&game, true), &backup).unwrap();
+
+        assert_eq!(report.changed_files, 5);
+        assert_eq!(report.gears_note, None);
+        assert_eq!(ggpk_video(&game, slots), GGPK_HIDDEN);
+        let restored = restore_backup_with_store(game.clone(), &backup).unwrap();
+        assert_eq!(restored.restored_files, 1);
+        assert!(!is_patched(&game));
+        assert_eq!(fs::read(&source).unwrap(), original);
+    }
+
+    #[test]
+    fn standalone_apply_without_gears_shows_the_video() {
+        for stale in [false, true] {
+            for loading_row in [false, true] {
+                let temp = tempfile::tempdir().unwrap();
+                let game = temp.path().join("game");
+                let backup = BackupStore::for_path(temp.path().join("poe2.bak"));
+                let request = if loading_row {
+                    write_loading_fixture(&game, InstallLayout::ContentGgpk);
+                    loading_request(&game, false)
+                } else {
+                    write_shadow_fixture(&game, InstallLayout::ContentGgpk);
+                    let mut request = env_request(&game, PatchId::Shadow);
+                    request
+                        .params
+                        .options
+                        .set(PatchId::LoadingScreen, "gears", true);
+                    request
+                };
+                let slots = with_ggpk_videos(&game);
+                if stale {
+                    backup
+                        .ensure_original_bytes(
+                            &game,
+                            &[(PathBuf::from("Bundles2/_.index.bin"), b"old".to_vec())],
+                        )
+                        .unwrap();
+                }
+                hide_ggpk_video(&game);
+
+                let report = apply_patches_with_store(request, &backup).unwrap();
+
+                assert_eq!(report.gears_note, None);
+                assert_eq!(
+                    ggpk_video(&game, slots),
+                    GGPK_SHOWN,
+                    "stale {stale} row {loading_row}"
+                );
+                assert!(is_patched(&game));
+            }
+        }
+    }
+
+    #[test]
+    fn standalone_replace_leaves_the_video_as_the_new_selection_says() {
+        let temp = tempfile::tempdir().unwrap();
+        let game = temp.path().join("game");
+        let source = write_loading_fixture(&game, InstallLayout::ContentGgpk);
+        let slots = with_ggpk_videos(&game);
+        let original = fs::read(&source).unwrap();
+        let backup = BackupStore::for_path(temp.path().join("poe2.bak"));
+
+        for gears in [true, false, false, true, true] {
+            apply_patches_with_store(loading_request(&game, gears), &backup).unwrap();
+            let expected = if gears { GGPK_HIDDEN } else { GGPK_SHOWN };
+            assert_eq!(ggpk_video(&game, slots), expected, "gears {gears}");
+            assert!(is_patched(&game));
+        }
+        restore_backup_with_store(game, &backup).unwrap();
+        assert_eq!(fs::read(&source).unwrap(), original);
+    }
+
+    #[test]
+    fn standalone_stale_restore_shows_the_video() {
+        let temp = tempfile::tempdir().unwrap();
+        let game = temp.path().join("game");
+        write_loading_fixture(&game, InstallLayout::ContentGgpk);
+        let slots = with_ggpk_videos(&game);
+        hide_ggpk_video(&game);
+        let backup = BackupStore::for_path(temp.path().join("poe2.bak"));
+        backup
+            .ensure_original_bytes(
+                &game,
+                &[(PathBuf::from("Bundles2/_.index.bin"), b"index".to_vec())],
+            )
+            .unwrap();
+
+        let report = restore_backup_with_store(game.clone(), &backup).unwrap();
+
+        assert!(report.backup_removed);
+        assert_eq!(ggpk_video(&game, slots), GGPK_SHOWN);
+    }
+
+    #[test]
+    fn standalone_refusals_leave_the_video_alone() {
+        let temp = tempfile::tempdir().unwrap();
+        let game = temp.path().join("game");
+        write_loading_fixture(&game, InstallLayout::ContentGgpk);
+        let slots = with_ggpk_videos(&game);
+        let backup = BackupStore::for_path(temp.path().join("poe2.bak"));
+        apply_patches_with_store(loading_request(&game, true), &backup).unwrap();
+
+        let lock = backup.lock().unwrap();
+        assert!(restore_backup_with_store(game.clone(), &backup).is_err());
+        assert!(apply_patches_with_store(loading_request(&game, false), &backup).is_err());
+        drop(lock);
+        assert_eq!(ggpk_video(&game, slots), GGPK_HIDDEN);
+
+        let other = temp.path().join("other");
+        write_loading_fixture(&other, InstallLayout::ContentGgpk);
+        let other_slots = with_ggpk_videos(&other);
+        hide_ggpk_video(&other);
+        for err in [
+            restore_backup_with_store(other.clone(), &backup).unwrap_err(),
+            apply_patches_with_store(loading_request(&other, false), &backup).unwrap_err(),
+        ] {
+            assert!(format!("{err:#}").contains("another install"), "{err:#}");
+        }
+        assert_eq!(ggpk_video(&other, other_slots), GGPK_HIDDEN);
+
+        backup.remove().unwrap();
+        let err = apply_patches_with_store(loading_request(&game, false), &backup).unwrap_err();
+        assert!(
+            format!("{err:#}").contains("no backup was found"),
+            "{err:#}"
+        );
+        assert_eq!(
+            restore_backup_with_store(game.clone(), &backup)
+                .unwrap()
+                .restored_files,
+            0
+        );
+        assert_eq!(ggpk_video(&game, slots), GGPK_HIDDEN);
+    }
+
+    #[test]
+    fn standalone_failed_patch_write_leaves_the_video_shown() {
+        use crate::bundle::store_tests::{before_recheck, retag_live_folders};
+        let temp = tempfile::tempdir().unwrap();
+        let game = temp.path().join("game");
+        write_loading_fixture(&game, InstallLayout::ContentGgpk);
+        let slots = with_ggpk_videos(&game);
+        hide_ggpk_video(&game);
+        let backup = BackupStore::for_path(temp.path().join("poe2.bak"));
+
+        before_recheck(retag_live_folders);
+        let err = apply_patches_with_store(loading_request(&game, true), &backup).unwrap_err();
+
+        assert!(
+            format!("{err:#}").contains("changed while patching"),
+            "{err:#}"
+        );
+        assert!(!is_patched(&game));
+        assert_eq!(ggpk_video(&game, slots), GGPK_SHOWN);
+    }
+
+    #[test]
+    fn standalone_failed_hide_keeps_the_patch_and_adds_a_note() {
+        use crate::bundle::store_tests::{before_recheck, main_video_neighbor, overwrite};
+        for note in [GEARS_VIDEO_MISSING, GEARS_STILL_SHOW] {
+            let temp = tempfile::tempdir().unwrap();
+            let game = temp.path().join("game");
+            write_loading_fixture(&game, InstallLayout::ContentGgpk);
+            let slots = with_ggpk_videos(&game);
+            let backup = BackupStore::for_path(temp.path().join("poe2.bak"));
+            if note == GEARS_VIDEO_MISSING {
+                let taken = main_video_neighbor(slots[0]);
+                overwrite(
+                    &game.join("Content.ggpk"),
+                    taken,
+                    &GGPK_HIDDEN[0].to_le_bytes(),
+                );
+            } else {
+                // The patch write keeps its open handle, so only the hide after it fails.
+                before_recheck(|game| set_content_read_only(game, true));
+            }
+
+            let report = apply_patches_with_store(loading_request(&game, true), &backup).unwrap();
+
+            set_content_read_only(&game, false);
+            assert_eq!(report.gears_note, Some(note));
+            assert!(is_patched(&game));
+            assert!(backup.has_backup());
+            assert_eq!(ggpk_video(&game, slots), GGPK_SHOWN);
+        }
+    }
+
+    #[test]
+    fn standalone_failed_show_stops_apply_and_restore_before_any_write() {
+        for stale in [false, true] {
+            let temp = tempfile::tempdir().unwrap();
+            let game = temp.path().join("game");
+            write_loading_fixture(&game, InstallLayout::ContentGgpk);
+            let slots = with_ggpk_videos(&game);
+            let backup = BackupStore::for_path(temp.path().join("poe2.bak"));
+            if stale {
+                hide_ggpk_video(&game);
+                backup
+                    .ensure_original_bytes(
+                        &game,
+                        &[(PathBuf::from("Bundles2/_.index.bin"), b"index".to_vec())],
+                    )
+                    .unwrap();
+            } else {
+                apply_patches_with_store(loading_request(&game, true), &backup).unwrap();
+            }
+            set_content_read_only(&game, true);
+            let snapshot = || (files_under(&game), fs::read(backup.path()).ok());
+            let before = snapshot();
+
+            for err in [
+                restore_backup_with_store(game.clone(), &backup).unwrap_err(),
+                apply_patches_with_store(loading_request(&game, stale), &backup).unwrap_err(),
+            ] {
+                let err = format!("{err:#}");
+                assert!(err.contains("failed to put back"), "{err}");
+                assert!(!err.contains(PATCH_REMOVED), "{err}");
+                assert_eq!(snapshot(), before, "stale {stale}");
+            }
+            set_content_read_only(&game, false);
+            assert_eq!(ggpk_video(&game, slots), GGPK_HIDDEN);
+        }
+    }
+
+    #[test]
+    fn standalone_video_show_cannot_resolve_never_blocks_restore_or_apply() {
+        use crate::bundle::store_tests::overwrite;
+        let temp = tempfile::tempdir().unwrap();
+        let game = temp.path().join("game");
+        write_loading_fixture(&game, InstallLayout::ContentGgpk);
+        let slots = with_ggpk_videos(&game);
+        let backup = BackupStore::for_path(temp.path().join("poe2.bak"));
+        apply_patches_with_store(loading_request(&game, true), &backup).unwrap();
+        // A game update rewrote Videos without the hidden entry.
+        overwrite(&game.join("Content.ggpk"), slots[0], &7u32.to_le_bytes());
+
+        apply_patches_with_store(loading_request(&game, false), &backup).unwrap();
+        assert!(is_patched(&game));
+        let restored = restore_backup_with_store(game.clone(), &backup).unwrap();
+
+        assert_eq!(restored.restored_files, 1);
+        assert!(!is_patched(&game));
+        assert_eq!(ggpk_video(&game, slots), [7, GGPK_SHOWN[1]]);
     }
 
     #[test]

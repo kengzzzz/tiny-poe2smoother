@@ -1169,15 +1169,12 @@ fn frames_keep_coming_until_the_window_is_fitted() {
 }
 
 #[test]
-fn gears_is_disabled_on_the_standalone_install() {
+fn gears_works_on_both_installs() {
     let gears = tiny_poe2smoother::patches::patch_options(PatchId::LoadingScreen)
         .iter()
         .find(|option| option.key == "gears")
         .expect("gears option");
-    for (layout, steam_only) in [
-        (InstallLayout::ContentGgpk, true),
-        (InstallLayout::LooseBundles, false),
-    ] {
+    for layout in [InstallLayout::ContentGgpk, InstallLayout::LooseBundles] {
         let mut app = GuiApp {
             active_group: GROUPS
                 .iter()
@@ -1199,31 +1196,17 @@ fn gears_is_disabled_on_the_standalone_install() {
                 && same(gears_rect.top(), tip.top()),
             "{layout:?}: {tip:?} {area:?} {gears_rect:?}"
         );
-        assert!(!harness.get_by_label("Tip").accesskit_node().is_disabled());
+        let node = harness.get_by_label("Gears").accesskit_node();
+        assert!(!node.is_disabled(), "{layout:?}");
         assert_eq!(
-            harness.get_by_label("Gears").accesskit_node().is_disabled(),
-            steam_only,
-            "{layout:?}"
-        );
-        assert_eq!(
-            harness.get_by_label("Gears").accesskit_node().toggled(),
-            Some(if steam_only {
-                egui::accesskit::Toggled::False
-            } else {
-                egui::accesskit::Toggled::True
-            }),
+            node.toggled(),
+            Some(egui::accesskit::Toggled::True),
             "{layout:?}"
         );
         harness.get_by_label("Gears").hover();
         harness.run_steps(40);
-        assert_eq!(
-            harness.query_by_label("Steam install only.").is_some(),
-            steam_only,
-            "{layout:?}"
-        );
-        assert_eq!(
+        assert!(
             harness.query_by_label(gears.description).is_some(),
-            !steam_only,
             "{layout:?}"
         );
     }

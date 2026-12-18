@@ -323,6 +323,108 @@ pub(super) fn ggpk_file_at(ggpk: &GgpkArchive, offset: u64) -> Result<Option<Ggp
     read_file_record(ggpk, offset).map(|(_, span)| Some(span))
 }
 
+const LOADING_VIDEO: &str = "Loading.bk2";
+
+/// Where the name hash of Art/Videos/Loading.bk2 sits in the main Art, and whether Gears hid it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum LoadingVideo {
+    Shown(u64),
+    Hidden(u64),
+    Missing,
+}
+
+/// The game finds GGPK files by name hash, so Gears hides the video by lowering it by one.
+pub(super) fn loading_video_hashes() -> Option<(u32, u32)> {
+    let shown = ggpk_name_hash(LOADING_VIDEO);
+    Some((shown, shown.checked_sub(1)?))
+}
+
+pub(super) fn ggpk_loading_video(ggpk: &GgpkArchive) -> LoadingVideo {
+    let (Some((shown, hidden)), Some(videos)) = (loading_video_hashes(), main_videos(ggpk)) else {
+        return LoadingVideo::Missing;
+    };
+    let is_video = |child: u64| {
+        record_header(ggpk.mmap.as_ref(), child).is_some_and(|(_, tag)| &tag == b"FILE")
+            && ggpk_record_name(ggpk, child)
+                .is_ok_and(|name| name.eq_ignore_ascii_case(LOADING_VIDEO))
+    };
+    let mut with_shown = videos.iter().filter(|slot| slot.hash == shown);
+    let mut hidden_videos = videos
+        .iter()
+        .filter(|slot| slot.hash == hidden && is_video(slot.child));
+    match (
+        with_shown.next(),
+        with_shown.next(),
+        hidden_videos.next(),
+        hidden_videos.next(),
+    ) {
+        (None, _, Some(slot), None) => LoadingVideo::Hidden(slot.at),
+        (Some(slot), None, None, None)
+            if is_video(slot.child) && videos.iter().all(|other| other.hash != hidden) =>
+        {
+            LoadingVideo::Shown(slot.at)
+        }
+        _ => LoadingVideo::Missing,
+    }
+}
+
+struct EntrySlot {
+    hash: u32,
+    child: u64,
+    /// Offset of the name hash.
+    at: u64,
+}
+
+/// 1.0 standalone files also hold a stale Art copy under another name hash, so only the hash picks.
+fn main_videos(ggpk: &GgpkArchive) -> Option<Vec<EntrySlot>> {
+    let root = header_children(ggpk.mmap.as_ref())
+        .as_deref()
+        .and_then(header_root)?;
+    let (_, root) = pdir_slots(ggpk, root)?;
+    let art = only_child_dir(ggpk, &root, "Art")?;
+    only_child_dir(ggpk, &art, "Videos")
+}
+
+fn only_child_dir(ggpk: &GgpkArchive, slots: &[EntrySlot], name: &str) -> Option<Vec<EntrySlot>> {
+    let hash = ggpk_name_hash(name);
+    let mut hits = slots.iter().filter(|slot| slot.hash == hash);
+    let (Some(slot), None) = (hits.next(), hits.next()) else {
+        return None;
+    };
+    let (found, entries) = pdir_slots(ggpk, slot.child)?;
+    found.eq_ignore_ascii_case(name).then_some(entries)
+}
+
+/// Reads only the entries, so a damaged sibling record can't hide the one we want.
+fn pdir_slots(ggpk: &GgpkArchive, offset: u64) -> Option<(String, Vec<EntrySlot>)> {
+    let data = ggpk.mmap.as_ref();
+    let (size, tag) = record_header(data, offset)?;
+    let end = offset.checked_add(size)?;
+    if &tag != b"PDIR" || end > data.len() as u64 {
+        return None;
+    }
+    let mut cursor = Cursor::new(data);
+    cursor.set_position(offset + 12);
+    let count = u64::from(cursor.read_u32::<LittleEndian>().ok()?);
+    cursor.seek(SeekFrom::Current(32)).ok()?;
+    let name = read_ggpk_string(&mut cursor, ggpk.use_utf32()).ok()?;
+    let start = cursor.position();
+    if start.checked_add(count * 12)? > end {
+        return None;
+    }
+    let slots = (0..count)
+        .map(|i| {
+            let at = start + i * 12;
+            Some(EntrySlot {
+                hash: u32_at(data, at)?,
+                child: u64_at(data, at + 4)?,
+                at,
+            })
+        })
+        .collect::<Option<Vec<_>>>()?;
+    Some((name, slots))
+}
+
 pub(super) fn is_generated_bundle(name: &str) -> bool {
     let (prefix, suffix) = ("tinypoe2smoother_", ".bundle.bin");
     name.len() >= prefix.len() + suffix.len()
@@ -340,6 +442,13 @@ fn record_header(data: &[u8], offset: u64) -> Option<(u64, [u8; 4])> {
     Some((
         u64::from(u32::from_le_bytes(bytes[..4].try_into().ok()?)),
         bytes[4..8].try_into().ok()?,
+    ))
+}
+
+fn u32_at(data: &[u8], offset: u64) -> Option<u32> {
+    let start = usize::try_from(offset).ok()?;
+    Some(u32::from_le_bytes(
+        data.get(start..start.checked_add(4)?)?.try_into().ok()?,
     ))
 }
 

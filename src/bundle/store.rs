@@ -4,9 +4,10 @@ use super::compression::{
 };
 use super::ggpk::{
     GgpkArchive, GgpkFileSpan, GgpkIndexIdentity, GgpkPatchPlan, GgpkPdirEntry, GgpkPdirRecord,
-    ggpk_file_at, ggpk_file_record, ggpk_find_file, ggpk_find_pdir, ggpk_index_identity,
-    ggpk_name_hash, ggpk_pdir_at, ggpk_pdir_record, ggpk_record_bytes, ggpk_records_freed,
-    ggpk_tail_in_use, is_generated_bundle,
+    LoadingVideo, ggpk_file_at, ggpk_file_record, ggpk_find_file, ggpk_find_pdir,
+    ggpk_index_identity, ggpk_loading_video, ggpk_name_hash, ggpk_pdir_at, ggpk_pdir_record,
+    ggpk_record_bytes, ggpk_records_freed, ggpk_tail_in_use, is_generated_bundle,
+    loading_video_hashes,
 };
 use super::hashing::hash_fnv1a;
 use super::index::{BundleFile, BundleIndex, PathList};
@@ -1149,6 +1150,47 @@ impl BundleStore {
         Ok(true)
     }
 
+    /// `NotFound` when the main Art has no video Gears can hide.
+    pub fn hide_ggpk_loading_video(&self) -> std::io::Result<()> {
+        let Some((shown, hidden)) = loading_video_hashes() else {
+            return Err(std::io::ErrorKind::NotFound.into());
+        };
+        match self.loading_video().map_err(std::io::Error::other)? {
+            LoadingVideo::Shown(at) => {
+                if rewrite_name_hash(&self.content_path, at, shown, hidden)? {
+                    Ok(())
+                } else {
+                    Err(std::io::ErrorKind::NotFound.into())
+                }
+            }
+            LoadingVideo::Hidden(_) => Ok(()),
+            LoadingVideo::Missing => Err(std::io::ErrorKind::NotFound.into()),
+        }
+    }
+
+    /// A video it can't find stays as it is. Only the gears depend on it.
+    pub fn show_ggpk_loading_video(&self) -> Result<()> {
+        let (Some((shown, hidden)), LoadingVideo::Hidden(at)) =
+            (loading_video_hashes(), self.loading_video()?)
+        else {
+            return Ok(());
+        };
+        rewrite_name_hash(&self.content_path, at, hidden, shown).with_context(|| {
+            format!(
+                "failed to put back the loading video in {}.\n  Close programs that use it and retry",
+                self.content_path.display()
+            )
+        })?;
+        Ok(())
+    }
+
+    /// Maps the file again, since the store's map can be gone or older than the file.
+    fn loading_video(&self) -> Result<LoadingVideo> {
+        Ok(ggpk_loading_video(&GgpkArchive::from_file(
+            &self.content_path,
+        )?))
+    }
+
     pub fn remove_legacy_overlay_files(&self) -> Result<()> {
         match fs::remove_file(&self.index_path) {
             Ok(()) => {}
@@ -1178,6 +1220,27 @@ impl BundleStore {
 
 pub(super) fn storage_bundle_path(bundle_name: &str) -> String {
     format!("Bundles2/{bundle_name}.bundle.bin")
+}
+
+/// False when the slot no longer holds `from`.
+fn rewrite_name_hash(
+    content: &std::path::Path,
+    at: u64,
+    from: u32,
+    to: u32,
+) -> std::io::Result<bool> {
+    let mut file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(content)?;
+    file.seek(SeekFrom::Start(at))?;
+    if file.read_u32::<LittleEndian>()? != from {
+        return Ok(false);
+    }
+    file.seek(SeekFrom::Start(at))?;
+    file.write_u32::<LittleEndian>(to)?;
+    file.sync_all()?;
+    Ok(true)
 }
 
 fn plan_holds(file: &mut fs::File, plan: &GgpkPatchPlan) -> bool {
@@ -2428,7 +2491,7 @@ pub(crate) mod tests {
         assert_eq!(fs::read(&content).unwrap(), original);
     }
 
-    fn overwrite(content: &Path, offset: u64, bytes: &[u8]) {
+    pub(crate) fn overwrite(content: &Path, offset: u64, bytes: &[u8]) {
         let mut file = fs::OpenOptions::new().write(true).open(content).unwrap();
         file.seek(SeekFrom::Start(offset)).unwrap();
         file.write_all(bytes).unwrap();
@@ -3189,6 +3252,248 @@ pub(crate) mod tests {
             ));
         }
         write_test_ggpk_tree(path, &Tree::Dir("", vec![Tree::Dir(dir_name, children)]));
+    }
+
+    pub(crate) const MAIN_VIDEOS: [&str; 4] = [
+        "Intro.bk2",
+        "Loading.bk2",
+        "LoadingBackgroundColour.png",
+        "Logo.bk2",
+    ];
+
+    /// Like the 1.0 standalone file. Returns where each Loading.bk2 name hash sits, main Art first.
+    pub(crate) fn write_test_ggpk_with_videos(
+        path: &Path,
+        bundles2: &[(&str, &[u8])],
+        main_videos: &[&'static str],
+        stale_first: bool,
+    ) -> [Option<u64>; 2] {
+        let videos = |names: &[&'static str]| {
+            let mut names = names.to_vec();
+            names.sort_by_key(|name| ggpk_name_hash(name));
+            let loading = names
+                .iter()
+                .position(|name| name.eq_ignore_ascii_case("Loading.bk2"));
+            let files = names
+                .into_iter()
+                .map(|name| Tree::File(name, name.as_bytes()))
+                .collect();
+            (Tree::Dir("Videos", files), loading)
+        };
+        let (main, main_loading) = videos(main_videos);
+        let (stale, stale_loading) = videos(&["Intro.bk2", "Loading.bk2"]);
+        let mut children = bundles2
+            .iter()
+            .map(|&(name, data)| Tree::File(name, data))
+            .collect::<Vec<_>>();
+        children.push(Tree::Dir(
+            "Folders",
+            vec![Tree::File("Data.bundle.bin", b"folder-data")],
+        ));
+        // Written as "Arz" so the offsets tell the copies apart, then renamed below.
+        let mut root = vec![
+            Tree::Dir("Art", vec![Tree::Dir("ggdh", Vec::new()), main]),
+            Tree::Dir("Arz", vec![stale]),
+            Tree::Dir("Bundles2", children),
+        ];
+        if stale_first {
+            root.swap(0, 1);
+        }
+        let offsets = write_test_ggpk_tree(path, &Tree::Dir("", root));
+        let root_slot = 28 + pdir_record_size("", 0) as u64 + if stale_first { 0 } else { 12 };
+        overwrite(path, root_slot, &0xbe5a1f89u32.to_le_bytes());
+        overwrite(path, offsets["Arz"] + 48, &utf16_nul_bytes("Art"));
+        let slot = |dir: &str, loading: Option<usize>| {
+            loading.map(|i| offsets[dir] + pdir_record_size("Videos", 0) as u64 + i as u64 * 12)
+        };
+        [
+            slot("Art/Videos", main_loading),
+            slot("Arz/Videos", stale_loading),
+        ]
+    }
+
+    pub(crate) fn name_hash_at(path: &Path, at: u64) -> u32 {
+        let bytes = fs::read(path).unwrap();
+        u32::from_le_bytes(bytes[at as usize..at as usize + 4].try_into().unwrap())
+    }
+
+    fn video_test_ggpk(
+        main_videos: &[&'static str],
+        stale_first: bool,
+    ) -> (tempfile::TempDir, BundleStore, [Option<u64>; 2]) {
+        let temp = tempfile::tempdir().unwrap();
+        let game = temp.path().join("game");
+        fs::create_dir_all(&game).unwrap();
+        let slots = write_test_ggpk_with_videos(
+            &game.join("Content.ggpk"),
+            &[("_.index.bin", &test_index_bytes(&[]))],
+            main_videos,
+            stale_first,
+        );
+        (temp, BundleStore::new(&game), slots)
+    }
+
+    #[test]
+    fn loading_video_hashes_match_the_standalone_file() {
+        assert_eq!(ggpk_name_hash("Art"), 0x29bc203e);
+        assert_eq!(ggpk_name_hash("Videos"), 0x22744cd7);
+        assert_eq!(loading_video_hashes(), Some((0xf3f0dc03, 0xf3f0dc02)));
+    }
+
+    #[test]
+    fn gears_flip_only_the_main_loading_video_hash() {
+        for stale_first in [true, false] {
+            let (_temp, store, [main, stale]) = video_test_ggpk(&MAIN_VIDEOS, stale_first);
+            let (main, stale) = (main.unwrap(), stale.unwrap());
+            let content = &store.content_path;
+            let original = fs::read(content).unwrap();
+            assert_eq!(name_hash_at(content, main), 0xf3f0dc03);
+            assert_eq!(name_hash_at(content, stale), 0xf3f0dc03);
+
+            for _ in 0..2 {
+                store.hide_ggpk_loading_video().unwrap();
+                let hidden = fs::read(content).unwrap();
+                let changed = (0..original.len())
+                    .filter(|&i| hidden[i] != original[i])
+                    .collect::<Vec<_>>();
+                assert!(
+                    changed
+                        .iter()
+                        .all(|&i| (main..main + 4).contains(&(i as u64))),
+                    "stale_first {stale_first}: {changed:?}"
+                );
+                assert_eq!(hidden.len(), original.len());
+                assert_eq!(name_hash_at(content, main), 0xf3f0dc02);
+                assert_eq!(name_hash_at(content, stale), 0xf3f0dc03);
+            }
+            for _ in 0..2 {
+                store.show_ggpk_loading_video().unwrap();
+                assert_eq!(
+                    fs::read(content).unwrap(),
+                    original,
+                    "stale_first {stale_first}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn gears_match_the_video_name_ignoring_case() {
+        let (_temp, store, [main, _]) = video_test_ggpk(&["Intro.bk2", "LOADING.BK2"], true);
+        let (content, main) = (&store.content_path, main.unwrap());
+        store.hide_ggpk_loading_video().unwrap();
+        assert_eq!(name_hash_at(content, main), 0xf3f0dc02);
+        store.show_ggpk_loading_video().unwrap();
+        assert_eq!(name_hash_at(content, main), 0xf3f0dc03);
+    }
+
+    /// A slot next to the main Loading.bk2. The fixture sorts entries by name hash.
+    pub(crate) fn main_video_neighbor(at: u64) -> u64 {
+        let mut sorted = MAIN_VIDEOS;
+        sorted.sort_by_key(|name| ggpk_name_hash(name));
+        if sorted.last() == Some(&"Loading.bk2") {
+            at - 12
+        } else {
+            at + 12
+        }
+    }
+
+    #[test]
+    fn gears_leave_a_video_they_cannot_hide_alone() {
+        for case in [
+            "no video",
+            "hidden hash taken",
+            "entry names another file",
+            "two entries with the hash",
+        ] {
+            let names: &[&'static str] = if case == "no video" {
+                &["Intro.bk2", "Logo.bk2"]
+            } else {
+                &MAIN_VIDEOS
+            };
+            let (_temp, store, [main, _]) = video_test_ggpk(names, true);
+            let content = &store.content_path;
+            if let Some(at) = main {
+                let other = main_video_neighbor(at);
+                match case {
+                    "hidden hash taken" => overwrite(content, other, &0xf3f0dc02u32.to_le_bytes()),
+                    "entry names another file" => {
+                        let bytes = fs::read(content).unwrap();
+                        overwrite(content, at + 4, &bytes[other as usize + 4..][..8]);
+                    }
+                    _ => overwrite(content, other, &0xf3f0dc03u32.to_le_bytes()),
+                }
+            }
+            let before = fs::read(content).unwrap();
+
+            let err = store.hide_ggpk_loading_video().unwrap_err();
+
+            assert_eq!(err.kind(), std::io::ErrorKind::NotFound, "{case}");
+            store.show_ggpk_loading_video().unwrap();
+            assert_eq!(fs::read(content).unwrap(), before, "{case}");
+        }
+    }
+
+    #[test]
+    fn showing_a_video_it_cannot_resolve_does_nothing() {
+        let root_slot = |i: u64| 28 + pdir_record_size("", 0) as u64 + i * 12;
+        for case in [
+            "no Art hash",
+            "two Art hashes",
+            "Art freed",
+            "Art lists too many entries",
+            "Art renamed",
+            "shown hash taken",
+            "hidden entry names another file",
+        ] {
+            let (_temp, store, [main, _]) = video_test_ggpk(&MAIN_VIDEOS, true);
+            let content = &store.content_path;
+            store.hide_ggpk_loading_video().unwrap();
+            let art = u64::from_le_bytes(
+                fs::read(content).unwrap()[root_slot(1) as usize + 4..][..8]
+                    .try_into()
+                    .unwrap(),
+            );
+            match case {
+                "no Art hash" => overwrite(content, root_slot(1), &0u32.to_le_bytes()),
+                "two Art hashes" => overwrite(content, root_slot(0), &0x29bc203eu32.to_le_bytes()),
+                "Art freed" => overwrite(content, art + 4, b"FREE"),
+                "Art lists too many entries" => {
+                    overwrite(content, art + 12, &u32::MAX.to_le_bytes());
+                }
+                "Art renamed" => overwrite(content, art + 48, &utf16_nul_bytes("Arx")),
+                "hidden entry names another file" => {
+                    let entry = main.unwrap();
+                    let bytes = fs::read(content).unwrap();
+                    let child =
+                        u64::from_le_bytes(bytes[entry as usize + 4..][..8].try_into().unwrap());
+                    overwrite(content, child + 44, &utf16_nul_bytes("Loading.bk3"));
+                }
+                _ => overwrite(
+                    content,
+                    main_video_neighbor(main.unwrap()),
+                    &0xf3f0dc03u32.to_le_bytes(),
+                ),
+            }
+            let before = fs::read(content).unwrap();
+
+            store.show_ggpk_loading_video().unwrap();
+
+            assert_eq!(fs::read(content).unwrap(), before, "{case}");
+            assert_eq!(name_hash_at(content, main.unwrap()), 0xf3f0dc02, "{case}");
+        }
+    }
+
+    #[test]
+    fn rewriting_a_name_hash_checks_the_slot_first() {
+        let temp = tempfile::tempdir().unwrap();
+        let content = temp.path().join("Content.ggpk");
+        fs::write(&content, [1, 0, 0, 0, 9]).unwrap();
+
+        assert!(!rewrite_name_hash(&content, 0, 2, 3).unwrap());
+        assert_eq!(fs::read(&content).unwrap(), [1, 0, 0, 0, 9]);
+        assert!(rewrite_name_hash(&content, 0, 1, 3).unwrap());
+        assert_eq!(fs::read(&content).unwrap(), [3, 0, 0, 0, 9]);
     }
 
     fn test_digest(name: &str) -> [u8; 32] {
