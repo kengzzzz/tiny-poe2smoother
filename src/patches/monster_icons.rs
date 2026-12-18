@@ -714,6 +714,7 @@ const CORPSE_FUNCTIONS: &str = "		tps_corpse_hide =
 						{
 							this.tps_corpse_hidden = 1;
 							DisableRendering();
+							Delay( 1.0, { IfExists( this.tps_corpse_hidden, () { DisableRendering(); } ); } );
 						} );
 					} );
 				} );
@@ -1176,7 +1177,7 @@ client
                 "Life { on_death = { Call( tps_corpse_hide ); } on_spawned_dead = { Call( tps_corpse_hide ); } on_revive = { Call( tps_corpse_show ); } }",
                 "Actor { on_start_Revive = { Call( tps_corpse_show ); } }",
                 "Functions {",
-                "tps_corpse_hide = { IfExists( this.tps_corpse_hidden, {}, () { IfExists( this.owner, {}, () { IfStat( is_player_minion, 1, () {}, () { IfStat( monster_rarity, 3, () {}, () { this.tps_corpse_hidden = 1; DisableRendering(); } ); } ); } ); } ); }",
+                "tps_corpse_hide = { IfExists( this.tps_corpse_hidden, {}, () { IfExists( this.owner, {}, () { IfStat( is_player_minion, 1, () {}, () { IfStat( monster_rarity, 3, () {}, () { this.tps_corpse_hidden = 1; DisableRendering(); Delay( 1.0, { IfExists( this.tps_corpse_hidden, () { DisableRendering(); } ); } ); } ); } ); } ); } ); }",
                 "tps_corpse_show = { IfExists( this.tps_corpse_hidden, () { this.tps_corpse_hidden = null; EnableRendering(); } ); }",
                 "} }",
             ]
@@ -1194,7 +1195,6 @@ client
             "BaseEvents",
             "SpawnObject",
             "RemoveEffects",
-            "Delay",
         ] {
             assert!(!block.contains(missing), "{missing}");
         }
