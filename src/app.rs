@@ -204,6 +204,7 @@ fn apply_under_lock(
         );
     }
 
+    let steam_index = steam_index_identity(&store)?;
     let mut index = match store.open_index() {
         Ok(idx) => idx,
         Err(e) => bail!(
@@ -266,6 +267,18 @@ fn apply_under_lock(
 
     // The game may have started while the patch set was built.
     ensure_game_not_running(&game_dir)?;
+
+    #[cfg(test)]
+    if let Some(hook) = BEFORE_STEAM_RECHECK.take() {
+        hook(&game_dir);
+    }
+    // A Steam update or another tool may have rewritten the index while the patch was built.
+    if steam_index_identity(&store)? != steam_index {
+        bail!(
+            "{} changed while preparing patch. Verify game files and retry",
+            store.index_display_path()
+        );
+    }
 
     show_loading_video(&store)?;
 
@@ -443,6 +456,18 @@ fn restore_under_lock(game_dir: PathBuf, backup: &BackupStore) -> Result<Restore
             store.remove_legacy_overlay_files()?;
             1
         } else {
+            let original = entries
+                .iter()
+                .find(|entry| entry.rel_path == Path::new("Bundles2/_.index.bin"))
+                .and_then(|entry| BundleIndex::from_packed_records(&entry.bytes).ok());
+            if original.is_some_and(|original| {
+                index_is_patched(&original) || index_has_foreign_bundle(&original)
+            }) {
+                bail!(
+                    "the backup holds an index that is already patched.\n  {}",
+                    repair_steps(InstallLayout::LooseBundles)
+                );
+            }
             show_loading_video(&store)?;
             0
         };
@@ -461,6 +486,21 @@ fn restore_under_lock(game_dir: PathBuf, backup: &BackupStore) -> Result<Restore
         restored_files,
         backup_removed: restored_files > 0,
     })
+}
+
+#[cfg(test)]
+thread_local! {
+    static BEFORE_STEAM_RECHECK: std::cell::Cell<Option<fn(&Path)>> =
+        const { std::cell::Cell::new(None) };
+}
+
+fn steam_index_identity(store: &BundleStore) -> Result<Option<(u64, std::time::SystemTime)>> {
+    if store.layout != InstallLayout::LooseBundles {
+        return Ok(None);
+    }
+    let meta = std::fs::metadata(&store.index_path)
+        .with_context(|| format!("failed to read {}", store.index_display_path()))?;
+    Ok(Some((meta.len(), meta.modified()?)))
 }
 
 fn show_loading_video(store: &BundleStore) -> Result<()> {
@@ -2389,28 +2429,69 @@ mod tests {
     }
 
     #[test]
-    fn replacing_a_patch_puts_back_a_backup_another_tool_changed() {
-        let temp = tempfile::tempdir().unwrap();
-        let game = fake_install(temp.path(), "game");
-        let index = game.join("Bundles2/_.index.bin");
-        let changed = test_index_bytes(&["LibGGPK3/0"]);
-        let backup = BackupStore::for_path(temp.path().join("poe2.bak"));
-        backup
-            .ensure_original_bytes(
-                &game,
-                &[(PathBuf::from("Bundles2/_.index.bin"), changed.clone())],
-            )
-            .unwrap();
-        fs::write(&index, test_index_bytes(&["TinyPoe2Smoother/0"])).unwrap();
+    fn steam_restore_refuses_a_backup_index_that_is_already_patched() {
+        for saved in [&["LibGGPK3/0"][..], &["TinyPoe2Smoother/0"][..]] {
+            let temp = tempfile::tempdir().unwrap();
+            let game = fake_install(temp.path(), "game");
+            let index = game.join("Bundles2/_.index.bin");
+            let backup = BackupStore::for_path(temp.path().join("poe2.bak"));
+            backup
+                .ensure_original_bytes(
+                    &game,
+                    &[(
+                        PathBuf::from("Bundles2/_.index.bin"),
+                        test_index_bytes(saved),
+                    )],
+                )
+                .unwrap();
+            let live = test_index_bytes(&["TinyPoe2Smoother/0"]);
+            fs::write(&index, &live).unwrap();
 
+            for err in [
+                restore_backup_with_store(game.clone(), &backup).unwrap_err(),
+                apply_patches_with_store(env_request(&game, PatchId::Shadow), &backup).unwrap_err(),
+            ] {
+                let err = format!("{err:#}");
+                assert!(err.contains("already patched"), "{saved:?} {err}");
+                assert!(err.contains("Verify the game files in Steam"), "{err}");
+                assert!(!err.contains(PATCH_REMOVED), "{err}");
+                assert_eq!(fs::read(&index).unwrap(), live);
+                assert!(backup.has_backup());
+            }
+        }
+    }
+
+    #[test]
+    fn steam_apply_refuses_an_index_that_changed_while_preparing() {
+        let temp = tempfile::tempdir().unwrap();
+        let game = temp.path().join("game");
+        write_shadow_fixture(&game, InstallLayout::LooseBundles);
+        put_video(&game, HIDDEN_VIDEO);
+        let index = game.join("Bundles2/_.index.bin");
+        let backup = BackupStore::for_path(temp.path().join("poe2.bak"));
+
+        BEFORE_STEAM_RECHECK.set(Some(|game| {
+            let index = game.join("Bundles2/_.index.bin");
+            let mut bytes = fs::read(&index).unwrap();
+            bytes.push(0);
+            fs::write(&index, bytes).unwrap();
+        }));
+        let changed_by_hook = {
+            let mut bytes = fs::read(&index).unwrap();
+            bytes.push(0);
+            bytes
+        };
         let err =
             apply_patches_with_store(env_request(&game, PatchId::Shadow), &backup).unwrap_err();
 
-        let err = format!("{err:#}");
-        assert!(err.contains("another tool changed the game files"), "{err}");
-        assert!(err.starts_with(PATCH_REMOVED), "{err}");
-        assert_eq!(fs::read(&index).unwrap(), changed);
+        assert!(
+            format!("{err:#}").contains("changed while preparing patch"),
+            "{err:#}"
+        );
+        assert_eq!(fs::read(&index).unwrap(), changed_by_hook);
         assert!(!backup.has_backup());
+        assert!(!game.join("Bundles2/TinyPoe2Smoother").exists());
+        assert_eq!(video_files(&game), hidden());
     }
 
     #[test]
