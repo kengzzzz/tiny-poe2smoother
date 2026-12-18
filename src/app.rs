@@ -268,6 +268,10 @@ fn apply_under_lock(
     // The game may have started while the patch set was built.
     ensure_game_not_running(&game_dir)?;
 
+    let original_index = match store.layout {
+        InstallLayout::LooseBundles => Some(store.read_index_bytes()?),
+        InstallLayout::ContentGgpk => None,
+    };
     #[cfg(test)]
     if let Some(hook) = BEFORE_STEAM_RECHECK.take() {
         hook(&game_dir);
@@ -275,7 +279,7 @@ fn apply_under_lock(
     // A Steam update or another tool may have rewritten the index while the patch was built.
     if steam_index_identity(&store)? != steam_index {
         bail!(
-            "{} changed while preparing patch. Verify game files and retry",
+            "{} changed while preparing patch.\n  Wait for Steam to finish updating, then retry",
             store.index_display_path()
         );
     }
@@ -291,12 +295,8 @@ fn apply_under_lock(
         })?;
     }
 
-    if !matches!(store.layout, InstallLayout::ContentGgpk) {
-        // Another writer can change the index after our checks, so this may not be original.
-        let rel_paths = vec![(
-            PathBuf::from("Bundles2/_.index.bin"),
-            store.read_index_bytes()?,
-        )];
+    if let Some(original_index) = original_index {
+        let rel_paths = vec![(PathBuf::from("Bundles2/_.index.bin"), original_index)];
 
         backup
             .ensure_original_bytes(&game_dir, &rel_paths)
