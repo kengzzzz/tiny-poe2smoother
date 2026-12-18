@@ -1,6 +1,6 @@
 # tiny-poe2smoother
 
-tiny-poe2smoother is a desktop app that turns down visual and sound effects in Path of Exile 2. It cuts visual clutter and may improve performance. It only changes local game bundle files, and it makes a backup before applying changes.
+tiny-poe2smoother is a desktop app that turns down visual and sound effects in Path of Exile 2. It cuts visual clutter and may improve performance. It only changes local game files, and it makes a backup before applying changes.
 
 ![tiny-poe2smoother demo](assets/readme-demo.gif)
 
@@ -72,10 +72,11 @@ Then run `poe2smoother`.
 - If the game crashes or won't start, click **Restore** (if it is available). Then verify the game files in Steam, or on the standalone client run `PackCheck.exe` in the game folder, then start the launcher and let it finish. The standalone launcher alone doesn't repair game files.
 - If another tool changed the game files, Apply and Restore stay off. Repair the game files as in the line above, then close the game and reopen the app. After a repair, **Restore** only cleans up an old backup.
 - If a game update changes the bundle layout, the app may refuse to patch until tiny-poe2smoother is updated.
+- Gears hides the loading video. On Steam the app renames the video file, and on the standalone client it changes the video's entry in Content.ggpk. **Restore**, or Apply with Gears unchecked, brings it back.
 
 ## How it works
 
-The app edits the game's bundle files in place and saves the original data to a backup. **Restore** puts it back.
+The app edits the game's bundle files in place and saves the original data to a backup. **Restore** puts it back. Gears also hides the loading video, as described in Safety notes.
 
 ## Build from source
 

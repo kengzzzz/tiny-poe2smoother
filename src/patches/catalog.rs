@@ -229,7 +229,7 @@ pub fn all_patches() -> &'static [PatchInfo] {
             id: PatchId::Corpses,
             name: "corpses",
             title: "Remove corpses",
-            description: "Monster bodies vanish when they die. Unique monsters and minions keep their bodies.",
+            description: "Monster bodies vanish when they die. Unique monsters and minions keep their bodies. Leave it off if you aim corpse skills.",
         },
         PatchInfo {
             id: PatchId::MtxSoft,

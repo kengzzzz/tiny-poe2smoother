@@ -1966,7 +1966,7 @@ fn splice(text: &str, at: usize, add: &str) -> String {
     out
 }
 
-/// Every copy gets the call since which one runs is unknown, and no handler is added since a new one replaces the inherited one.
+/// Every copy gets the call since any may run. A new handler would replace the inherited one.
 pub(super) fn add_to_own_handlers(
     text: &str,
     calls: &[(&str, &str, &str)],

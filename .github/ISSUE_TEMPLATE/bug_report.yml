@@ -5,7 +5,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        Thanks for taking the time to report a bug. Before filing, please close Path of Exile 2 and try restoring your backup. If the game still has problems after restoring, verify its files through Steam or the standalone launcher.
+        Thanks for taking the time to report a bug. Before filing, please close Path of Exile 2 and try restoring your backup. If the game still has problems after restoring, verify its files in Steam, or on the standalone client run PackCheck.exe in the game folder, then start the launcher and let it finish.
 
   - type: input
     id: app-version
