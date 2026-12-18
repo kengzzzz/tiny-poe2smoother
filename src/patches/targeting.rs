@@ -79,8 +79,28 @@ pub(super) fn exact_patch_targets(patch: PatchId) -> &'static [&'static str] {
             "shaders/include/lighting.hlsl",
             "shaders/include/projection.hlsl",
         ],
+        PatchId::LoadingScreen => &[
+            "metadata/ui/loadingstate/arealoadingscreen.ui",
+            LOADING_SCREEN_GEARS[0],
+            LOADING_SCREEN_GEARS[1],
+            LOADING_SCREEN_GEARS[2],
+            LOADING_SCREEN_GEARS[3],
+        ],
         _ => &[],
     }
+}
+
+pub(super) const LOADING_SCREEN_GEARS: [&str; 4] = [
+    "art/textures/interface/2d/2dart/uiimages/common/loadingscreengear.dds",
+    "art/textures/interface/2d/2dart/uiimages/common/loadingscreengear.dds.header",
+    "art/textures/interface/2d/2dart/uiimages/common/4k/loadingscreengear.dds",
+    "art/textures/interface/2d/2dart/uiimages/common/4k/loadingscreengear.dds.header",
+];
+
+pub(super) fn is_loading_screen_gear(path: &str) -> bool {
+    LOADING_SCREEN_GEARS
+        .iter()
+        .any(|target| eq_path_ci(path, target))
 }
 
 pub(super) fn patch_targets_path(patch: PatchId, path: &str) -> bool {
@@ -94,7 +114,8 @@ pub(super) fn patch_targets_path(patch: PatchId, path: &str) -> bool {
         | PatchId::PostProcess
         | PatchId::CompactModLines
         | PatchId::MonsterHpBar
-        | PatchId::BlackScreen => exact_patch_targets(patch)
+        | PatchId::BlackScreen
+        | PatchId::LoadingScreen => exact_patch_targets(patch)
             .iter()
             .any(|target| eq_path_ci(path, target)),
         PatchId::ColorMods => is_stat_description_target(path),
@@ -126,7 +147,7 @@ pub(super) fn patch_targets_path(patch: PatchId, path: &str) -> bool {
             starts_with_path_ci(path, "metadata/effects/microtransactions")
                 && is_metadata_effect_ext(path)
         }
-        PatchId::MonsterIcons | PatchId::ObjectIcons => is_template(path),
+        PatchId::MonsterIcons | PatchId::Corpses | PatchId::ObjectIcons => is_template(path),
     }
 }
 
@@ -185,12 +206,13 @@ pub(super) fn patch_applies_path(patch: PatchId, path: &str) -> bool {
                 && is_metadata_effect_ext(path)
         }
         PatchId::MonsterHpBar => eq_path_ci(path, "metadata/monsters/monster.ot"),
-        PatchId::MonsterIcons | PatchId::ObjectIcons => is_template(path),
-        PatchId::PostProcess | PatchId::CompactModLines | PatchId::BlackScreen => {
-            exact_patch_targets(patch)
-                .iter()
-                .any(|target| eq_path_ci(path, target))
-        }
+        PatchId::MonsterIcons | PatchId::Corpses | PatchId::ObjectIcons => is_template(path),
+        PatchId::PostProcess
+        | PatchId::CompactModLines
+        | PatchId::BlackScreen
+        | PatchId::LoadingScreen => exact_patch_targets(patch)
+            .iter()
+            .any(|target| eq_path_ci(path, target)),
     }
 }
 
@@ -407,5 +429,48 @@ mod tests {
             assert!(!patch_targets_path(PatchId::MonsterHpBar, path));
             assert!(!patch_applies_path(PatchId::MonsterHpBar, path));
         }
+    }
+
+    #[test]
+    fn loading_screen_targets_the_area_loading_screen_and_its_gears() {
+        assert_eq!(
+            exact_patch_targets(PatchId::LoadingScreen),
+            [
+                "metadata/ui/loadingstate/arealoadingscreen.ui",
+                "art/textures/interface/2d/2dart/uiimages/common/loadingscreengear.dds",
+                "art/textures/interface/2d/2dart/uiimages/common/loadingscreengear.dds.header",
+                "art/textures/interface/2d/2dart/uiimages/common/4k/loadingscreengear.dds",
+                "art/textures/interface/2d/2dart/uiimages/common/4k/loadingscreengear.dds.header",
+            ]
+        );
+        for path in [
+            "metadata/ui/loadingstate/arealoadingscreen.ui",
+            "Metadata/UI/LoadingState/AreaLoadingScreen.ui",
+            "metadata\\ui\\loadingstate\\arealoadingscreen.ui",
+            "Art/Textures/Interface/2D/2DArt/UIImages/Common/LoadingScreenGear.dds",
+            "art\\textures\\interface\\2d\\2dart\\uiimages\\common\\4k\\loadingscreengear.dds.header",
+        ] {
+            assert!(patch_targets_path(PatchId::LoadingScreen, path));
+            assert!(patch_applies_path(PatchId::LoadingScreen, path));
+        }
+        for path in [
+            "metadata/ui/loadingstate/waitingstate.ui",
+            "metadata/ui/loadingstate/loadingscreen.ui",
+            "metadata/ui/loadingstate/arealoadingscreen.ui.bak",
+            "art/textures/interface/2d/2dart/uiimages/common/loadingscreenborderbottom.dds",
+            "art/textures/interface/2d/2dart/uiimages/common/8k/loadingscreengear.dds",
+            "art/textures/interface/2d/2dart/uiimages/common/loadingscreengear.dds.bak",
+        ] {
+            assert!(!patch_targets_path(PatchId::LoadingScreen, path));
+            assert!(!patch_applies_path(PatchId::LoadingScreen, path));
+        }
+        assert!(
+            LOADING_SCREEN_GEARS
+                .iter()
+                .all(|path| is_loading_screen_gear(&path.to_ascii_uppercase()))
+        );
+        assert!(!is_loading_screen_gear(
+            "metadata/ui/loadingstate/arealoadingscreen.ui"
+        ));
     }
 }

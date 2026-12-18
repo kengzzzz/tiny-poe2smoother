@@ -16,13 +16,28 @@ use rayon::prelude::*;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-const GGPK_REPAIR: &str = "Run PackCheck.exe in the game folder, then start the game to repair it";
+const GGPK_REPAIR: &str = "Run PackCheck.exe in the game folder. Then start the launcher and let it finish. \
+     Close the launcher and the game, then reopen this app.";
+const PATCH_REMOVED: &str = "The old patch was removed before this error";
+const GEARS_VIDEO_MISSING: &str = "The loading video for Gears was not found.";
+const GEARS_STILL_SHOW: &str =
+    "The gears could not be hidden. Close the game and click Apply again.";
 
 /// The launcher alone can't repair Content.ggpk. PackCheck must run first.
-pub fn repair_hint(layout: InstallLayout) -> &'static str {
+fn repair_hint(layout: InstallLayout) -> &'static str {
     match layout {
         InstallLayout::LooseBundles => "Verify the game files in Steam",
-        InstallLayout::ContentGgpk => "Run PackCheck.exe in the game folder, then start the game",
+        InstallLayout::ContentGgpk => {
+            "Run PackCheck.exe in the game folder, then start the launcher and let it finish"
+        }
+    }
+}
+
+/// Status doesn't reload on its own, and Apply is blocked while the game runs.
+pub fn repair_steps(layout: InstallLayout) -> &'static str {
+    match layout {
+        InstallLayout::LooseBundles => "Verify the game files in Steam. Then reopen this app.",
+        InstallLayout::ContentGgpk => GGPK_REPAIR,
     }
 }
 
@@ -30,19 +45,18 @@ pub fn repair_hint(layout: InstallLayout) -> &'static str {
 pub enum PatchState {
     Clean,
     Patched,
+    /// Standalone only. The index lists our bundle, but the launcher deleted it.
+    PatchDamaged,
     StaleBackup,
     PatchedMissingBackup,
     OtherInstallBackup,
+    ForeignEdit,
 }
 
 impl PatchState {
-    pub fn is_currently_patched(self) -> bool {
-        matches!(self, Self::Patched | Self::PatchedMissingBackup)
-    }
-
     /// Restoring a stale backup cleans up after a failed Apply or Restore.
     pub fn can_restore(self) -> bool {
-        matches!(self, Self::Patched | Self::StaleBackup)
+        matches!(self, Self::Patched | Self::PatchDamaged | Self::StaleBackup)
     }
 
     pub fn has_stale_backup(self) -> bool {
@@ -84,6 +98,7 @@ pub struct ApplyReport {
     pub changed_files: usize,
     pub touched_paths: Vec<PathBuf>,
     pub backup_path: PathBuf,
+    pub gears_note: Option<&'static str>,
 }
 
 #[derive(Debug, Clone)]
@@ -108,15 +123,30 @@ pub struct InspectedPath {
 }
 
 pub fn load_status(game_dir: Option<PathBuf>) -> Result<AppStatus> {
+    load_status_with_store(game_dir, &BackupStore::from_default_location()?, None)
+}
+
+fn load_status_with_store(
+    game_dir: Option<PathBuf>,
+    backup: &BackupStore,
+    cache_dir: Option<PathBuf>,
+) -> Result<AppStatus> {
     crate::timing!("load_status_total");
     let game_dir = resolve_game_dir(game_dir)?;
-    let mut store = BundleStore::new(&game_dir);
+    let mut store = match cache_dir {
+        Some(cache_dir) => BundleStore::new_with_cache_dir(game_dir.clone(), cache_dir),
+        None => BundleStore::new(&game_dir),
+    };
     let index = store.open_shared_index()?;
     let indexed_paths = index.paths().len();
-    let backup = BackupStore::from_default_location()?;
     let has_backup = backup.has_backup();
-    let (patch_state, backup_owner) =
-        install_patch_state(&backup, &game_dir, index_is_patched(&index));
+    let (patch_state, backup_owner) = install_patch_state(
+        backup,
+        &game_dir,
+        index_is_patched(&index),
+        index_has_foreign_bundle(&index),
+        || generated_bundle_missing(&store, &index),
+    );
     let index_display_path = store.index_display_path();
     let mtx_catalog = build_mtx_catalog(index.paths());
 
@@ -155,6 +185,14 @@ pub fn apply_patches(request: PatchRequest) -> Result<ApplyReport> {
 fn apply_patches_with_store(request: PatchRequest, backup: &BackupStore) -> Result<ApplyReport> {
     crate::timing!("apply_patches_total");
     let _lock = backup.lock()?;
+    apply_under_lock(request, backup, false)
+}
+
+fn apply_under_lock(
+    request: PatchRequest,
+    backup: &BackupStore,
+    replacing: bool,
+) -> Result<ApplyReport> {
     let game_dir = resolve_game_dir(request.game_dir)?;
     ensure_game_not_running(&game_dir)?;
     let mut store = BundleStore::new(&game_dir);
@@ -166,6 +204,7 @@ fn apply_patches_with_store(request: PatchRequest, backup: &BackupStore) -> Resu
         );
     }
 
+    let steam_index = steam_index_identity(&store)?;
     let mut index = match store.open_index() {
         Ok(idx) => idx,
         Err(e) => bail!(
@@ -176,7 +215,23 @@ fn apply_patches_with_store(request: PatchRequest, backup: &BackupStore) -> Resu
         ),
     };
     ensure_backup_is_for(backup, &game_dir)?;
-    let patch_state = classify_patch_state(backup.has_backup(), index_is_patched(&index));
+    let patch_state = classify_patch_state(
+        backup.has_backup(),
+        index_is_patched(&index),
+        index_has_foreign_bundle(&index),
+    );
+    if patch_state == PatchState::Patched && !replacing {
+        // Windows can't shrink Content.ggpk while this store maps it.
+        drop(index);
+        drop(store);
+        let restored = restore_under_lock(game_dir, backup)?;
+        let request = PatchRequest {
+            game_dir: Some(restored.game_dir),
+            ..request
+        };
+        return apply_under_lock(request, backup, true)
+            .map_err(|err| anyhow!("{PATCH_REMOVED}.\n  Cause: {err:#}"));
+    }
     ensure_can_apply(patch_state, backup.path(), store.layout)?;
     if patch_state.has_stale_backup()
         && matches!(store.layout, InstallLayout::ContentGgpk)
@@ -190,6 +245,9 @@ fn apply_patches_with_store(request: PatchRequest, backup: &BackupStore) -> Resu
     let patch_set = compute_patch_set(&store, &index, &request.patches, &request.params)?;
 
     if patch_set.changes.is_empty() {
+        if replacing {
+            bail!("selected patches produced no changes.\nThis game version may be unsupported");
+        }
         bail!(
             "selected patches produced no changes.\n\
              The game may already be patched or this game version may be unsupported"
@@ -210,6 +268,24 @@ fn apply_patches_with_store(request: PatchRequest, backup: &BackupStore) -> Resu
     // The game may have started while the patch set was built.
     ensure_game_not_running(&game_dir)?;
 
+    let original_index = match store.layout {
+        InstallLayout::LooseBundles => Some(store.read_index_bytes()?),
+        InstallLayout::ContentGgpk => None,
+    };
+    #[cfg(test)]
+    if let Some(hook) = BEFORE_STEAM_RECHECK.take() {
+        hook(&game_dir);
+    }
+    // A Steam update or another tool may have rewritten the index while the patch was built.
+    if steam_index_identity(&store)? != steam_index {
+        bail!(
+            "{} changed while preparing patch.\n  Wait for Steam to finish updating, then retry",
+            store.index_display_path()
+        );
+    }
+
+    show_loading_video(&store)?;
+
     if patch_state.has_stale_backup() {
         backup.remove().with_context(|| {
             format!(
@@ -219,11 +295,8 @@ fn apply_patches_with_store(request: PatchRequest, backup: &BackupStore) -> Resu
         })?;
     }
 
-    if !matches!(store.layout, InstallLayout::ContentGgpk) {
-        let rel_paths = vec![(
-            PathBuf::from("Bundles2/_.index.bin"),
-            store.read_index_bytes()?,
-        )];
+    if let Some(original_index) = original_index {
+        let rel_paths = vec![(PathBuf::from("Bundles2/_.index.bin"), original_index)];
 
         backup
             .ensure_original_bytes(&game_dir, &rel_paths)
@@ -254,18 +327,39 @@ fn apply_patches_with_store(request: PatchRequest, backup: &BackupStore) -> Resu
     )
     .map_err(|err| {
         let hint = if backup.has_backup() {
-            "Restore to clean up"
+            "\n  Restore to clean up"
+        } else if replacing {
+            // The caller adds that the old patch was removed.
+            ""
         } else {
-            "Nothing was changed"
+            "\n  Nothing was changed"
         };
-        anyhow!("failed to write generated bundle to {write_target}.\n  Cause: {err:#}\n  {hint}")
+        anyhow!("failed to write generated bundle to {write_target}.\n  Cause: {err:#}{hint}")
     })?;
+
+    let hide_gears = request.patches.contains(&PatchId::LoadingScreen)
+        && request
+            .params
+            .options
+            .enabled(PatchId::LoadingScreen, "gears");
+    let gears_note = if hide_gears {
+        hide_loading_video(&store).err().map(|err| {
+            if err.kind() == std::io::ErrorKind::NotFound {
+                GEARS_VIDEO_MISSING
+            } else {
+                GEARS_STILL_SHOW
+            }
+        })
+    } else {
+        None
+    };
 
     Ok(ApplyReport {
         game_dir,
         changed_files: patch_set.changes.len(),
         touched_paths: write_report.touched_paths,
         backup_path: backup.path().to_path_buf(),
+        gears_note,
     })
 }
 
@@ -277,6 +371,10 @@ pub fn restore_backup(game_dir: Option<PathBuf>) -> Result<RestoreReport> {
 
 fn restore_backup_with_store(game_dir: PathBuf, backup: &BackupStore) -> Result<RestoreReport> {
     let _lock = backup.lock()?;
+    restore_under_lock(game_dir, backup)
+}
+
+fn restore_under_lock(game_dir: PathBuf, backup: &BackupStore) -> Result<RestoreReport> {
     ensure_game_not_running(&game_dir)?;
     ensure_backup_is_for(backup, &game_dir)?;
     let restored_files = if backup.has_backup() {
@@ -284,13 +382,23 @@ fn restore_backup_with_store(game_dir: PathBuf, backup: &BackupStore) -> Result<
             .entries()
             .with_context(|| format!("failed to read backup {}", backup.path().display()))?;
         let mut store = BundleStore::new(&game_dir);
-        let patched = index_is_patched(&store.open_index().with_context(|| {
-            format!(
-                "failed to read current index before restore: {}",
-                store.index_display_path()
-            )
-        })?);
+        let (patched, foreign) = {
+            let index = store.open_index().with_context(|| {
+                format!(
+                    "failed to read current index before restore: {}",
+                    store.index_display_path()
+                )
+            })?;
+            (index_is_patched(&index), index_has_foreign_bundle(&index))
+        };
+        if foreign {
+            bail!(
+                "another tool changed the game files.\n{}",
+                repair_steps(store.layout)
+            );
+        }
         if !patched {
+            show_loading_video(&store)?;
             trim_stale_ggpk_tail(&mut store, &entries)?;
             crate::backup::remove_generated_bundles(&game_dir)?;
             backup.remove().with_context(|| {
@@ -323,22 +431,44 @@ fn restore_backup_with_store(game_dir: PathBuf, backup: &BackupStore) -> Result<
                     backup.path().display()
                 )
             })?;
-            let original_is_patched =
-                index_is_patched(&store.ggpk_restore_target(meta).map_err(|err| {
+            let (original_is_patched, live_bundles2_offset) = {
+                let target = store.ggpk_restore_target(meta).map_err(|err| {
                     anyhow!(
                         "Content.ggpk changed after Apply, so Restore can't undo the patch safely.\n  Cause: {err:#}\n  {GGPK_REPAIR}"
                     )
-                })?);
+                })?;
+                let original = &target.original_index;
+                (
+                    index_is_patched(original) || index_has_foreign_bundle(original),
+                    target.live_bundles2_offset,
+                )
+            };
             if original_is_patched {
                 bail!("the backup points at an index that is already patched.\n  {GGPK_REPAIR}");
             }
+            show_loading_video(&store)?;
             let index_display_path = store.index_display_path();
-            store.restore_ggpk_backup(meta).map_err(|err| {
-                anyhow!("failed to restore {index_display_path}.\n  Cause: {err:#}")
-            })?;
+            store
+                .restore_ggpk_backup(meta, live_bundles2_offset)
+                .map_err(|err| {
+                    anyhow!("failed to restore {index_display_path}.\n  Cause: {err:#}")
+                })?;
             store.remove_legacy_overlay_files()?;
             1
         } else {
+            let original = entries
+                .iter()
+                .find(|entry| entry.rel_path == Path::new("Bundles2/_.index.bin"))
+                .and_then(|entry| BundleIndex::from_packed_records(&entry.bytes).ok());
+            if original.is_some_and(|original| {
+                index_is_patched(&original) || index_has_foreign_bundle(&original)
+            }) {
+                bail!(
+                    "the backup holds an index that is already patched.\n  {}",
+                    repair_steps(InstallLayout::LooseBundles)
+                );
+            }
+            show_loading_video(&store)?;
             0
         };
         restored_ggpk_index
@@ -356,6 +486,35 @@ fn restore_backup_with_store(game_dir: PathBuf, backup: &BackupStore) -> Result<
         restored_files,
         backup_removed: restored_files > 0,
     })
+}
+
+#[cfg(test)]
+thread_local! {
+    static BEFORE_STEAM_RECHECK: std::cell::Cell<Option<fn(&Path)>> =
+        const { std::cell::Cell::new(None) };
+}
+
+fn steam_index_identity(store: &BundleStore) -> Result<Option<(u64, std::time::SystemTime)>> {
+    if store.layout != InstallLayout::LooseBundles {
+        return Ok(None);
+    }
+    let meta = std::fs::metadata(&store.index_path)
+        .with_context(|| format!("failed to read {}", store.index_display_path()))?;
+    Ok(Some((meta.len(), meta.modified()?)))
+}
+
+fn show_loading_video(store: &BundleStore) -> Result<()> {
+    match store.layout {
+        InstallLayout::LooseBundles => crate::backup::show_loading_video(&store.game_dir),
+        InstallLayout::ContentGgpk => store.show_ggpk_loading_video(),
+    }
+}
+
+fn hide_loading_video(store: &BundleStore) -> std::io::Result<()> {
+    match store.layout {
+        InstallLayout::LooseBundles => crate::backup::hide_loading_video(&store.game_dir),
+        InstallLayout::ContentGgpk => store.hide_ggpk_loading_video(),
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -380,10 +539,13 @@ fn backup_owner(recorded: Option<&Path>, game_dir: &Path) -> BackupOwner {
     }
 }
 
+/// Order: OtherInstallBackup, ForeignEdit, PatchDamaged, then the rest.
 fn install_patch_state(
     backup: &BackupStore,
     game_dir: &Path,
     index_is_patched: bool,
+    index_has_foreign_bundle: bool,
+    generated_bundle_missing: impl FnOnce() -> bool,
 ) -> (PatchState, Option<PathBuf>) {
     let has_backup = backup.has_backup();
     if has_backup {
@@ -392,7 +554,22 @@ fn install_patch_state(
             return (PatchState::OtherInstallBackup, Some(owner));
         }
     }
-    (classify_patch_state(has_backup, index_is_patched), None)
+    match classify_patch_state(has_backup, index_is_patched, index_has_foreign_bundle) {
+        PatchState::Patched if generated_bundle_missing() => (PatchState::PatchDamaged, None),
+        state => (state, None),
+    }
+}
+
+/// The launcher deletes our bundle when a game update changes Bundles2/Folders.
+fn generated_bundle_missing(store: &BundleStore, index: &BundleIndex) -> bool {
+    store.layout == InstallLayout::ContentGgpk
+        && index
+            .bundle_names()
+            .filter(|name| {
+                name.starts_with("TinyPoe2Smoother_")
+                    || name.starts_with("Folders/TinyPoe2Smoother_")
+            })
+            .any(|name| !matches!(store.bundle_exists(name), Ok(true)))
 }
 
 fn ensure_backup_is_for(backup: &BackupStore, game_dir: &Path) -> Result<()> {
@@ -423,19 +600,29 @@ fn trim_stale_ggpk_tail(store: &mut BundleStore, entries: &[BackupEntry]) -> Res
     store.trim_restored_ggpk_tail(meta)
 }
 
-fn classify_patch_state(has_backup: bool, index_is_patched: bool) -> PatchState {
-    match (has_backup, index_is_patched) {
-        (false, false) => PatchState::Clean,
-        (true, true) => PatchState::Patched,
-        (true, false) => PatchState::StaleBackup,
-        (false, true) => PatchState::PatchedMissingBackup,
+fn classify_patch_state(
+    has_backup: bool,
+    index_is_patched: bool,
+    index_has_foreign_bundle: bool,
+) -> PatchState {
+    match (has_backup, index_is_patched, index_has_foreign_bundle) {
+        (_, _, true) => PatchState::ForeignEdit,
+        (false, false, false) => PatchState::Clean,
+        (true, true, false) => PatchState::Patched,
+        (true, false, false) => PatchState::StaleBackup,
+        (false, true, false) => PatchState::PatchedMissingBackup,
     }
 }
 
 fn index_is_patched(index: &BundleIndex) -> bool {
     index.has_bundle_prefix("TinyPoe2Smoother/")
         || index.has_bundle_prefix("TinyPoe2Smoother_")
-        || index.has_bundle_prefix("LibGGPK3/")
+        || index.has_bundle_prefix("Folders/TinyPoe2Smoother_")
+}
+
+// Our 0.1 builds also wrote LibGGPK3/, but other tools do too, so it can't count as ours.
+fn index_has_foreign_bundle(index: &BundleIndex) -> bool {
+    index.has_bundle_prefix("LibGGPK3/") || index.has_bundle_prefix("Folders/PoeRedux_")
 }
 
 fn ensure_can_apply(
@@ -445,9 +632,8 @@ fn ensure_can_apply(
 ) -> Result<()> {
     match patch_state {
         PatchState::Clean | PatchState::StaleBackup => Ok(()),
-        PatchState::Patched => bail!(
+        PatchState::Patched | PatchState::PatchDamaged => bail!(
             "game is already patched.\n\
-             Restore before applying a different patch selection\n\
              Backup: {}",
             backup_path.display()
         ),
@@ -459,6 +645,10 @@ fn ensure_can_apply(
         PatchState::OtherInstallBackup => bail!(
             "the backup belongs to another install.\n\
              Select that install and Restore it first"
+        ),
+        PatchState::ForeignEdit => bail!(
+            "another tool changed the game files.\n{}",
+            repair_steps(layout)
         ),
     }
 }
@@ -628,13 +818,50 @@ mod tests {
 
     #[test]
     fn patch_state_classifies_backup_and_index_combinations() {
-        assert_eq!(classify_patch_state(false, false), PatchState::Clean);
-        assert_eq!(classify_patch_state(true, true), PatchState::Patched);
-        assert_eq!(classify_patch_state(true, false), PatchState::StaleBackup);
+        assert_eq!(classify_patch_state(false, false, false), PatchState::Clean);
+        assert_eq!(classify_patch_state(true, true, false), PatchState::Patched);
         assert_eq!(
-            classify_patch_state(false, true),
+            classify_patch_state(true, false, false),
+            PatchState::StaleBackup
+        );
+        assert_eq!(
+            classify_patch_state(false, true, false),
             PatchState::PatchedMissingBackup
         );
+        for has_backup in [false, true] {
+            for ours in [false, true] {
+                assert_eq!(
+                    classify_patch_state(has_backup, ours, true),
+                    PatchState::ForeignEdit
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn index_marks_tell_our_bundles_from_other_tools() {
+        let cases: [(&[&str], (bool, bool)); 8] = [
+            (&[], (false, false)),
+            (&["TinyPoe2Smoother/0"], (true, false)),
+            (&["TinyPoe2Smoother_0"], (true, false)),
+            (&["Folders/TinyPoe2Smoother_0"], (true, false)),
+            (&["LibGGPK3/0"], (false, true)),
+            (&["Folders/PoeRedux_0"], (false, true)),
+            (&["TinyPoe2Smoother/0", "Folders/PoeRedux_3"], (true, true)),
+            (
+                &["Folders/data.dat", "Tiny.V0.1", "Streaming/Folders/audio/x"],
+                (false, false),
+            ),
+        ];
+        for (names, marks) in cases {
+            let raw = crate::bundle::decompress_bundle(&test_index_bytes(names)).unwrap();
+            let index = BundleIndex::parse(raw).unwrap();
+            assert_eq!(
+                (index_is_patched(&index), index_has_foreign_bundle(&index)),
+                marks,
+                "{names:?}"
+            );
+        }
     }
 
     #[test]
@@ -687,7 +914,12 @@ mod tests {
                     "{\"shadows_enabled\": false}"
                 );
             }
-            assert!(apply_patches_with_store(request, &backup).is_err());
+            assert_eq!(
+                apply_patches_with_store(request, &backup)
+                    .unwrap()
+                    .changed_files,
+                1
+            );
 
             let restored = restore_backup_with_store(game.clone(), &backup).unwrap();
             assert_eq!(restored.restored_files, 1);
@@ -706,15 +938,32 @@ mod tests {
         game: &Path,
         layout: InstallLayout,
     ) -> (PathBuf, &'static str, Vec<u8>) {
-        use crate::bundle::store_tests::write_test_ggpk_files;
-        fs::create_dir_all(game).unwrap();
+        write_env_fixture(game, layout, "{\"shadows_enabled\": true}")
+    }
+
+    fn write_env_fixture(
+        game: &Path,
+        layout: InstallLayout,
+        text: &str,
+    ) -> (PathBuf, &'static str, Vec<u8>) {
         let path = "metadata/environmentsettings/test.env";
-        let original_data: Vec<u8> = "\u{feff}{\"shadows_enabled\": true}"
+        let original_data = utf16_bom(text);
+        let source = write_fixture_files(game, layout, &[(path, &original_data)]);
+        (source, path, original_data)
+    }
+
+    fn utf16_bom(text: &str) -> Vec<u8> {
+        format!("\u{feff}{text}")
             .encode_utf16()
             .flat_map(u16::to_le_bytes)
-            .collect();
-        let (index_bytes, bundle_bytes) = patch_fixture(path, &original_data);
-        let source = match layout {
+            .collect()
+    }
+
+    fn write_fixture_files(game: &Path, layout: InstallLayout, files: &[(&str, &[u8])]) -> PathBuf {
+        use crate::bundle::store_tests::write_test_ggpk_files;
+        fs::create_dir_all(game).unwrap();
+        let (index_bytes, bundle_bytes) = patch_fixture(files);
+        match layout {
             InstallLayout::LooseBundles => {
                 fs::create_dir_all(game.join("Bundles2")).unwrap();
                 fs::write(game.join("Bundles2/_.index.bin"), &index_bytes).unwrap();
@@ -732,8 +981,7 @@ mod tests {
                 );
                 game.join("Content.ggpk")
             }
-        };
-        (source, path, original_data)
+        }
     }
 
     #[test]
@@ -743,7 +991,10 @@ mod tests {
         if cfg!(unix) {
             layouts.push(InstallLayout::LooseBundles);
         }
-        for layout in layouts {
+        for (layout, replacing) in layouts
+            .into_iter()
+            .flat_map(|layout| [(layout, false), (layout, true)])
+        {
             let temp = tempfile::tempdir().unwrap();
             let game = temp.path().join("game");
             let (source, _, _) = write_shadow_fixture(&game, layout);
@@ -762,13 +1013,19 @@ mod tests {
                 params: PatchParams::default(),
             };
 
-            let err = apply_patches_with_store(request, &backup).unwrap_err();
+            let err = if replacing {
+                apply_under_lock(request, &backup, true)
+            } else {
+                apply_patches_with_store(request, &backup)
+            }
+            .unwrap_err();
 
             #[allow(clippy::permissions_set_readonly_false)]
             permissions.set_readonly(false);
             fs::set_permissions(&locked, permissions).unwrap();
-            assert!(
+            assert_eq!(
                 format!("{err:#}").contains("Nothing was changed"),
+                !replacing,
                 "{err:#}"
             );
             if layout == InstallLayout::LooseBundles {
@@ -776,6 +1033,125 @@ mod tests {
             }
             assert!(!backup.has_backup());
             assert_eq!(fs::read(&source).unwrap(), original);
+        }
+    }
+
+    fn env_request(game: &Path, patch: PatchId) -> PatchRequest {
+        PatchRequest {
+            game_dir: Some(game.to_path_buf()),
+            patches: vec![patch],
+            params: PatchParams::default(),
+        }
+    }
+
+    #[test]
+    fn apply_replaces_a_patch_with_a_different_selection_both_layouts() {
+        for layout in [InstallLayout::LooseBundles, InstallLayout::ContentGgpk] {
+            let temp = tempfile::tempdir().unwrap();
+            let game = temp.path().join("game");
+            let (source, path, original_data) = write_env_fixture(
+                &game,
+                layout,
+                "{\"shadows_enabled\": true, \"directional_light\": {}}",
+            );
+            let original_source = fs::read(&source).unwrap();
+            let backup = BackupStore::for_path(temp.path().join("poe2.bak"));
+            apply_patches_with_store(env_request(&game, PatchId::Shadow), &backup).unwrap();
+
+            let report =
+                apply_patches_with_store(env_request(&game, PatchId::Light), &backup).unwrap();
+
+            assert_eq!(report.changed_files, 1);
+            {
+                let mut store = BundleStore::new(&game);
+                let index = store.open_index().unwrap();
+                assert!(index_is_patched(&index));
+                let patched = store.read_file(&index, path).unwrap();
+                assert_eq!(
+                    crate::patches::decode_utf16(&patched).unwrap(),
+                    "{\"shadows_enabled\": true, \"xirectional_light\": {}}"
+                );
+            }
+            let restored = restore_backup_with_store(game.clone(), &backup).unwrap();
+            assert_eq!(restored.restored_files, 1);
+            assert!(!backup.has_backup());
+            assert_eq!(fs::read(&source).unwrap(), original_source);
+            assert!(!game.join("Bundles2/TinyPoe2Smoother").exists());
+            let mut store = BundleStore::new(&game);
+            let index = store.open_index().unwrap();
+            assert_eq!(store.read_file(&index, path).unwrap(), original_data);
+        }
+    }
+
+    #[test]
+    fn apply_on_a_patched_game_refuses_a_busy_backup_without_writing() {
+        for layout in [InstallLayout::LooseBundles, InstallLayout::ContentGgpk] {
+            let temp = tempfile::tempdir().unwrap();
+            let game = temp.path().join("game");
+            let (source, _, _) = write_shadow_fixture(&game, layout);
+            let backup = BackupStore::for_path(temp.path().join("poe2.bak"));
+            apply_patches_with_store(env_request(&game, PatchId::Shadow), &backup).unwrap();
+            let patched = fs::read(&source).unwrap();
+            let saved = fs::read(backup.path()).unwrap();
+            let lock = backup.lock().unwrap();
+
+            let err =
+                apply_patches_with_store(env_request(&game, PatchId::Light), &backup).unwrap_err();
+
+            drop(lock);
+            assert!(
+                err.to_string().contains("Another Apply or Restore"),
+                "{err:#}"
+            );
+            assert_eq!(fs::read(&source).unwrap(), patched);
+            assert_eq!(fs::read(backup.path()).unwrap(), saved);
+        }
+    }
+
+    #[test]
+    fn failed_apply_after_removing_the_old_patch_says_so() {
+        for layout in [InstallLayout::LooseBundles, InstallLayout::ContentGgpk] {
+            let temp = tempfile::tempdir().unwrap();
+            let game = temp.path().join("game");
+            let (source, _, _) = write_shadow_fixture(&game, layout);
+            let original_source = fs::read(&source).unwrap();
+            let backup = BackupStore::for_path(temp.path().join("poe2.bak"));
+            apply_patches_with_store(env_request(&game, PatchId::Shadow), &backup).unwrap();
+
+            let err =
+                apply_patches_with_store(env_request(&game, PatchId::Light), &backup).unwrap_err();
+
+            let err = format!("{err:#}");
+            assert!(err.contains("produced no changes"), "{err}");
+            assert!(err.starts_with(PATCH_REMOVED), "{err}");
+            assert!(!err.contains("already patched"), "{err}");
+            assert!(!err.contains("Nothing was changed"), "{err}");
+            assert!(!backup.has_backup());
+            assert_eq!(fs::read(&source).unwrap(), original_source);
+            assert!(!game.join("Bundles2/TinyPoe2Smoother").exists());
+        }
+    }
+
+    #[test]
+    fn apply_stays_blocked_when_the_backup_is_missing() {
+        for layout in [InstallLayout::LooseBundles, InstallLayout::ContentGgpk] {
+            let temp = tempfile::tempdir().unwrap();
+            let game = temp.path().join("game");
+            let (source, _, _) = write_shadow_fixture(&game, layout);
+            let backup = BackupStore::for_path(temp.path().join("poe2.bak"));
+            apply_patches_with_store(env_request(&game, PatchId::Shadow), &backup).unwrap();
+            backup.remove().unwrap();
+            let patched = fs::read(&source).unwrap();
+
+            let err =
+                apply_patches_with_store(env_request(&game, PatchId::Light), &backup).unwrap_err();
+
+            assert!(
+                format!("{err:#}").contains("no backup was found"),
+                "{err:#}"
+            );
+            assert_eq!(fs::read(&source).unwrap(), patched);
+            assert!(!backup.has_backup());
         }
     }
 
@@ -861,19 +1237,26 @@ mod tests {
         assert!(!backup.has_backup());
     }
 
-    fn patch_fixture(path: &str, data: &[u8]) -> (Vec<u8>, Vec<u8>) {
-        let mut paths = 1u32.to_le_bytes().to_vec();
-        paths.extend_from_slice(path.as_bytes());
-        paths.push(0);
+    fn patch_fixture(files: &[(&str, &[u8])]) -> (Vec<u8>, Vec<u8>) {
+        let mut paths = Vec::new();
+        let mut records = Vec::new();
+        let mut data = Vec::new();
+        for (path, bytes) in files {
+            paths.extend_from_slice(&1u32.to_le_bytes());
+            paths.extend_from_slice(path.as_bytes());
+            paths.push(0);
+            records.extend_from_slice(&crate::bundle::filepath_hash(path).to_le_bytes());
+            records.extend_from_slice(&0u32.to_le_bytes());
+            records.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            records.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
+            data.extend_from_slice(bytes);
+        }
         let mut raw = 1u32.to_le_bytes().to_vec();
         raw.extend_from_slice(&4u32.to_le_bytes());
         raw.extend_from_slice(b"Base");
         raw.extend_from_slice(&(data.len() as u32).to_le_bytes());
-        raw.extend_from_slice(&1u32.to_le_bytes());
-        raw.extend_from_slice(&crate::bundle::filepath_hash(path).to_le_bytes());
-        raw.extend_from_slice(&0u32.to_le_bytes());
-        raw.extend_from_slice(&0u32.to_le_bytes());
-        raw.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        raw.extend_from_slice(&(files.len() as u32).to_le_bytes());
+        raw.extend_from_slice(&records);
         raw.extend_from_slice(&1u32.to_le_bytes());
         raw.extend_from_slice(&0x07E47507B4A92E53u64.to_le_bytes());
         raw.extend_from_slice(&0u32.to_le_bytes());
@@ -882,7 +1265,7 @@ mod tests {
         raw.extend_from_slice(&pack_uncompressed_bundle(&paths).unwrap());
         (
             pack_uncompressed_bundle(&raw).unwrap(),
-            pack_uncompressed_bundle(data).unwrap(),
+            pack_uncompressed_bundle(&data).unwrap(),
         )
     }
 
@@ -916,15 +1299,7 @@ mod tests {
         );
         assert!(!backup.has_backup());
         drop(lock);
-        // A process another test spawns holds a copy of the lock until it starts.
-        let relocked = (0..100).any(|_| {
-            let locked = backup.lock().is_ok();
-            if !locked {
-                std::thread::sleep(std::time::Duration::from_millis(10));
-            }
-            locked
-        });
-        assert!(relocked);
+        assert!(backup.lock().is_ok());
     }
 
     #[test]
@@ -941,8 +1316,8 @@ mod tests {
         );
         let meta = patch_test_ggpk(
             &game,
-            "TinyPoe2Smoother_0",
-            &test_index_bytes(&["TinyPoe2Smoother_0"]),
+            "Folders/TinyPoe2Smoother_0",
+            &test_index_bytes(&["Folders/TinyPoe2Smoother_0"]),
         );
         let backup = BackupStore::for_path(temp.path().join("poe2.bak"));
         backup.ensure_ggpk_backup_meta(&game, meta).unwrap();
@@ -972,8 +1347,8 @@ mod tests {
         );
         let meta = patch_test_ggpk(
             &game,
-            "TinyPoe2Smoother_0",
-            &test_index_bytes(&["TinyPoe2Smoother_0"]),
+            "Folders/TinyPoe2Smoother_0",
+            &test_index_bytes(&["Folders/TinyPoe2Smoother_0"]),
         );
         let backup = BackupStore::for_path(root.join("poe2.bak"));
         backup.ensure_ggpk_backup_meta(&game, meta).unwrap();
@@ -982,9 +1357,14 @@ mod tests {
 
     fn assert_restore_refused(game: &Path, backup: &BackupStore) {
         let before = fs::read(game.join("Content.ggpk")).unwrap();
+        let saved = fs::read(backup.path()).unwrap();
         let err = restore_backup_with_store(game.to_path_buf(), backup).unwrap_err();
-        assert!(format!("{err:#}").contains("PackCheck"), "{err:#}");
-        assert!(backup.has_backup());
+        let steps = repair_steps(InstallLayout::ContentGgpk);
+        assert!(format!("{err:#}").contains(steps), "{err:#}");
+        let err = apply_patches_with_store(env_request(game, PatchId::Shadow), backup).unwrap_err();
+        assert!(format!("{err:#}").contains(steps), "{err:#}");
+        assert!(!format!("{err:#}").contains(PATCH_REMOVED), "{err:#}");
+        assert_eq!(fs::read(backup.path()).unwrap(), saved);
         assert_eq!(fs::read(game.join("Content.ggpk")).unwrap(), before);
     }
 
@@ -1035,10 +1415,1083 @@ mod tests {
 
     #[test]
     fn ggpk_restore_refuses_when_the_original_index_is_patched() {
-        let temp = tempfile::tempdir().unwrap();
-        let (game, backup, _) = patched_test_ggpk(temp.path(), &test_index_bytes(&["LibGGPK3/0"]));
+        for names in [
+            &["LibGGPK3/0"][..],
+            &["Folders/PoeRedux_0"],
+            &["TinyPoe2Smoother_0"],
+            &["Folders/TinyPoe2Smoother_0"],
+        ] {
+            let temp = tempfile::tempdir().unwrap();
+            let (game, backup, _) = patched_test_ggpk(temp.path(), &test_index_bytes(names));
 
-        assert_restore_refused(&game, &backup);
+            assert_restore_refused(&game, &backup);
+        }
+    }
+
+    fn state_of(game: &Path, backup: &BackupStore) -> (PatchState, Option<PathBuf>) {
+        let _slot = crate::bundle::store_tests::SHARED_SLOT_TESTS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let cache_dir = game.with_file_name("index-cache");
+        let status =
+            load_status_with_store(Some(game.to_path_buf()), backup, Some(cache_dir.clone()))
+                .unwrap();
+        BundleStore::flush_cache_writes();
+        BundleStore::new_with_cache_dir(game.to_path_buf(), cache_dir).clear_cache();
+        (status.patch_state, status.backup_owner)
+    }
+
+    fn ggpk_meta_of(backup: &BackupStore) -> crate::backup::GgpkBackupMeta {
+        ggpk_backup_meta(&backup.entries().unwrap())
+            .unwrap()
+            .unwrap()
+    }
+
+    #[test]
+    fn a_patch_missing_its_bundle_is_damaged_unless_another_state_comes_first() {
+        use crate::bundle::store_tests::{
+            launcher_drops_flat_bundle, launcher_drops_generated_bundle, patch_test_ggpk,
+            patch_test_ggpk_flat,
+        };
+        let ours = &["Folders/TinyPoe2Smoother_0"][..];
+        let flat = &["TinyPoe2Smoother_0"][..];
+        for (names, owner, expected) in [
+            (ours, Some("game"), PatchState::PatchDamaged),
+            (flat, Some("game"), PatchState::PatchDamaged),
+            (ours, None, PatchState::PatchedMissingBackup),
+            (
+                &["Folders/TinyPoe2Smoother_0", "Folders/PoeRedux_0"],
+                Some("game"),
+                PatchState::ForeignEdit,
+            ),
+            (ours, Some("other"), PatchState::OtherInstallBackup),
+        ] {
+            let temp = tempfile::tempdir().unwrap();
+            let game = temp.path().join("game");
+            write_shadow_fixture(&game, InstallLayout::ContentGgpk);
+            let meta = if names == flat {
+                patch_test_ggpk_flat(&game, "TinyPoe2Smoother_0", &test_index_bytes(names))
+            } else {
+                patch_test_ggpk(
+                    &game,
+                    "Folders/TinyPoe2Smoother_0",
+                    &test_index_bytes(names),
+                )
+            };
+            let backup = BackupStore::for_path(temp.path().join("poe2.bak"));
+            if let Some(owner) = owner {
+                let owner = if owner == "game" {
+                    game.clone()
+                } else {
+                    fake_install(temp.path(), owner)
+                };
+                backup.ensure_ggpk_backup_meta(&owner, meta).unwrap();
+            }
+            if expected == PatchState::PatchDamaged {
+                assert_eq!(state_of(&game, &backup).0, PatchState::Patched);
+            }
+
+            if names == flat {
+                launcher_drops_flat_bundle(&game);
+            } else {
+                launcher_drops_generated_bundle(&game);
+            }
+
+            assert_eq!(state_of(&game, &backup).0, expected, "{names:?} {owner:?}");
+        }
+    }
+
+    #[test]
+    fn restore_or_apply_repairs_a_damaged_patch() {
+        use crate::bundle::store_tests::launcher_drops_generated_bundle;
+        for apply in [false, true] {
+            let temp = tempfile::tempdir().unwrap();
+            let game = temp.path().join("game");
+            let (source, path, original_data) =
+                write_shadow_fixture(&game, InstallLayout::ContentGgpk);
+            let original_index = BundleStore::new(&game).read_index_bytes().unwrap();
+            let backup = BackupStore::for_path(temp.path().join("poe2.bak"));
+            apply_patches_with_store(env_request(&game, PatchId::Shadow), &backup).unwrap();
+            launcher_drops_generated_bundle(&game);
+            let damaged_len = fs::metadata(&source).unwrap().len();
+            assert_eq!(damaged_len, ggpk_meta_of(&backup).appended_end);
+            assert_eq!(state_of(&game, &backup).0, PatchState::PatchDamaged);
+            assert!(PatchState::PatchDamaged.can_restore());
+
+            let expected = if apply {
+                apply_patches_with_store(env_request(&game, PatchId::Shadow), &backup).unwrap();
+                assert_eq!(ggpk_meta_of(&backup).appended_start, damaged_len);
+                assert_eq!(state_of(&game, &backup).0, PatchState::Patched);
+                utf16_bom("{\"shadows_enabled\": false}")
+            } else {
+                let report = restore_backup_with_store(game.clone(), &backup).unwrap();
+                assert_eq!(report.restored_files, 1);
+                assert_eq!(
+                    BundleStore::new(&game).read_index_bytes().unwrap(),
+                    original_index
+                );
+                assert_eq!(fs::metadata(&source).unwrap().len(), damaged_len);
+                assert_eq!(state_of(&game, &backup).0, PatchState::Clean);
+                original_data
+            };
+            let mut store = BundleStore::new(&game);
+            let index = store.open_index().unwrap();
+            assert_eq!(store.read_file(&index, path).unwrap(), expected);
+        }
+    }
+
+    #[test]
+    fn apply_keeps_the_pointer_when_game_data_changes_during_the_append() {
+        use crate::bundle::store_tests::{
+            before_recheck, live_bundles2_offset, read_ggpk_file, retag_live_folders,
+            update_live_folders,
+        };
+        let read = |game: &Path, path: &str| {
+            let mut store = BundleStore::new(game);
+            let index = store.open_index().unwrap();
+            (
+                store.read_file(&index, path).unwrap(),
+                read_ggpk_file(game, "Bundles2/Folders/Data.bundle.bin"),
+            )
+        };
+        type Change = fn(&Path);
+        let changes: [(Change, bool, &[u8]); 2] = [
+            (retag_live_folders, false, b"folder-data"),
+            (update_live_folders, true, b"updated"),
+        ];
+        for (change, appended, folder_data) in changes {
+            let temp = tempfile::tempdir().unwrap();
+            let game = temp.path().join("game");
+            let (source, path, original_data) =
+                write_shadow_fixture(&game, InstallLayout::ContentGgpk);
+            let original_len = fs::metadata(&source).unwrap().len();
+            let bundles2 = live_bundles2_offset(&game);
+            let backup = BackupStore::for_path(temp.path().join("poe2.bak"));
+
+            before_recheck(change);
+            let err =
+                apply_patches_with_store(env_request(&game, PatchId::Shadow), &backup).unwrap_err();
+
+            assert!(
+                format!("{err:#}").contains("changed while patching"),
+                "{err:#}"
+            );
+            assert_eq!(live_bundles2_offset(&game), bundles2);
+            assert_eq!(read(&game, path), (original_data, folder_data.to_vec()));
+            assert_eq!(state_of(&game, &backup).0, PatchState::StaleBackup);
+            let appended_end = ggpk_meta_of(&backup).appended_end;
+            let len = fs::metadata(&source).unwrap().len();
+            assert_eq!(len > appended_end, appended);
+            restore_backup_with_store(game.clone(), &backup).unwrap();
+            assert_eq!(state_of(&game, &backup).0, PatchState::Clean);
+            if !appended {
+                assert_eq!(fs::metadata(&source).unwrap().len(), original_len);
+            }
+            apply_patches_with_store(env_request(&game, PatchId::Shadow), &backup).unwrap();
+            assert_eq!(state_of(&game, &backup).0, PatchState::Patched);
+            assert_eq!(
+                read(&game, path).0,
+                utf16_bom("{\"shadows_enabled\": false}")
+            );
+        }
+    }
+
+    #[test]
+    fn a_damaged_patch_restore_cannot_undo_shows_the_repair_steps() {
+        use crate::bundle::store_tests::{
+            launcher_drops_generated_bundle, update_live_folders, update_original_folders,
+        };
+        for game_update in [false, true] {
+            let temp = tempfile::tempdir().unwrap();
+            let (game, backup, meta) = patched_test_ggpk(temp.path(), &test_index_bytes(&[]));
+            launcher_drops_generated_bundle(&game);
+            if game_update {
+                update_live_folders(&game);
+            } else {
+                update_original_folders(&game, meta);
+            }
+            assert_eq!(state_of(&game, &backup).0, PatchState::PatchDamaged);
+
+            assert_restore_refused(&game, &backup);
+        }
+    }
+
+    #[test]
+    fn a_flat_patch_of_older_versions_restores_or_gets_replaced() {
+        use crate::bundle::store_tests::patch_test_ggpk_flat;
+        for replace in [false, true] {
+            let temp = tempfile::tempdir().unwrap();
+            let game = temp.path().join("game");
+            let (source, path, _) = write_shadow_fixture(&game, InstallLayout::ContentGgpk);
+            let original = fs::read(&source).unwrap();
+            let meta = patch_test_ggpk_flat(
+                &game,
+                "TinyPoe2Smoother_0",
+                &test_index_bytes(&["TinyPoe2Smoother_0"]),
+            );
+            let backup = BackupStore::for_path(temp.path().join("poe2.bak"));
+            backup.ensure_ggpk_backup_meta(&game, meta).unwrap();
+            assert_eq!(state_of(&game, &backup).0, PatchState::Patched);
+
+            if replace {
+                apply_patches_with_store(env_request(&game, PatchId::Shadow), &backup).unwrap();
+                let saved = ggpk_meta_of(&backup);
+                assert!(saved.folders.is_some());
+                assert_eq!(saved.appended_start, original.len() as u64);
+                let mut store = BundleStore::new(&game);
+                let index = store.open_index().unwrap();
+                assert!(index.has_bundle_prefix("Folders/TinyPoe2Smoother_"));
+                assert!(!index.has_bundle_prefix("TinyPoe2Smoother_"));
+                assert_eq!(
+                    store.read_file(&index, path).unwrap(),
+                    utf16_bom("{\"shadows_enabled\": false}")
+                );
+            }
+            let restored = restore_backup_with_store(game.clone(), &backup).unwrap();
+            assert_eq!(restored.restored_files, 1);
+            assert_eq!(fs::read(&source).unwrap(), original, "replace {replace}");
+        }
+    }
+
+    const OTHER_TOOL_INDEXES: [&[&str]; 4] = [
+        &["LibGGPK3/0"],
+        &["Folders/PoeRedux_0"],
+        &["TinyPoe2Smoother/0", "LibGGPK3/0"],
+        &["TinyPoe2Smoother_0", "Folders/PoeRedux_3"],
+    ];
+
+    fn files_under(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+        let mut files = Vec::new();
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                files.extend(files_under(&path));
+            } else {
+                let bytes = fs::read(&path).unwrap();
+                files.push((path, bytes));
+            }
+        }
+        files.sort();
+        files
+    }
+
+    fn assert_other_tool_refused(game: &Path, backup: &BackupStore, layout: InstallLayout) {
+        put_video(game, HIDDEN_VIDEO);
+        let snapshot = || (files_under(game), fs::read(backup.path()).ok());
+        let before = snapshot();
+        assert_eq!(state_of(game, backup), (PatchState::ForeignEdit, None));
+        let check = |err: anyhow::Error| {
+            let err = format!("{err:#}");
+            assert!(err.contains("another tool changed the game files"), "{err}");
+            assert!(err.contains(repair_steps(layout)), "{err}");
+            assert!(!err.contains(PATCH_REMOVED), "{err}");
+            assert!(
+                !err.contains("LibGGPK") && !err.contains("PoeRedux"),
+                "{err}"
+            );
+        };
+
+        let restore = restore_backup_with_store(game.to_path_buf(), backup);
+        if before.1.is_some() {
+            check(restore.unwrap_err());
+        } else {
+            assert_eq!(restore.unwrap().restored_files, 0);
+        }
+        check(apply_patches_with_store(env_request(game, PatchId::Shadow), backup).unwrap_err());
+        assert_eq!(snapshot(), before);
+    }
+
+    const VIDEO: &str = "Art/Videos/Loading.bk2";
+    const HIDDEN_VIDEO: &str = "Art/Videos/Loading.bk2.tps-off";
+    const VIDEO_BYTES: &[u8] = b"KB2j loading video";
+    const LOADING_UI: &str = "metadata/ui/loadingstate/arealoadingscreen.ui";
+
+    fn put_video(game: &Path, name: &str) {
+        fs::create_dir_all(game.join("Art/Videos")).unwrap();
+        fs::write(game.join(name), VIDEO_BYTES).unwrap();
+    }
+
+    fn video_files(game: &Path) -> [Option<Vec<u8>>; 2] {
+        [VIDEO, HIDDEN_VIDEO].map(|name| fs::read(game.join(name)).ok())
+    }
+
+    fn shown() -> [Option<Vec<u8>>; 2] {
+        [Some(VIDEO_BYTES.to_vec()), None]
+    }
+
+    fn hidden() -> [Option<Vec<u8>>; 2] {
+        [None, Some(VIDEO_BYTES.to_vec())]
+    }
+
+    fn write_loading_fixture(game: &Path, layout: InstallLayout) -> PathBuf {
+        use crate::patches::transform_tests::{AREA_LOADING_SCREEN, gear_dds, gear_header};
+        let ui = utf16_bom(AREA_LOADING_SCREEN);
+        let (dds, header) = (gear_dds(), gear_header());
+        let gears = "art/textures/interface/2d/2dart/uiimages/common";
+        let files = [
+            format!("{gears}/loadingscreengear.dds"),
+            format!("{gears}/loadingscreengear.dds.header"),
+            format!("{gears}/4k/loadingscreengear.dds"),
+            format!("{gears}/4k/loadingscreengear.dds.header"),
+        ];
+        let texture = |path: &str| {
+            if path.ends_with(".header") {
+                header.as_slice()
+            } else {
+                dds.as_slice()
+            }
+        };
+        let mut entries = vec![(LOADING_UI, ui.as_slice())];
+        entries.extend(files.iter().map(|path| (path.as_str(), texture(path))));
+        write_fixture_files(game, layout, &entries)
+    }
+
+    fn loading_request(game: &Path, gears: bool) -> PatchRequest {
+        let mut request = env_request(game, PatchId::LoadingScreen);
+        request
+            .params
+            .options
+            .set(PatchId::LoadingScreen, "gears", gears);
+        request
+    }
+
+    fn is_patched(game: &Path) -> bool {
+        index_is_patched(&BundleStore::new(game).open_index().unwrap())
+    }
+
+    #[test]
+    fn gears_hide_the_loading_video_and_restore_shows_it() {
+        let temp = tempfile::tempdir().unwrap();
+        let game = temp.path().join("game");
+        write_loading_fixture(&game, InstallLayout::LooseBundles);
+        put_video(&game, VIDEO);
+        let backup = BackupStore::for_path(temp.path().join("poe2.bak"));
+
+        let report = apply_patches_with_store(loading_request(&game, true), &backup).unwrap();
+
+        assert_eq!(report.changed_files, 5);
+        assert_eq!(report.gears_note, None);
+        assert_eq!(video_files(&game), hidden());
+        let restored = restore_backup_with_store(game.clone(), &backup).unwrap();
+        assert_eq!(restored.restored_files, 1);
+        assert_eq!(video_files(&game), shown());
+        assert!(!is_patched(&game));
+    }
+
+    #[test]
+    fn apply_without_gears_shows_the_loading_video() {
+        for stale in [false, true] {
+            for loading_row in [false, true] {
+                let temp = tempfile::tempdir().unwrap();
+                let game = temp.path().join("game");
+                let backup = BackupStore::for_path(temp.path().join("poe2.bak"));
+                // Gears stays checked when its row is off, and must not count then.
+                let request = if loading_row {
+                    write_loading_fixture(&game, InstallLayout::LooseBundles);
+                    loading_request(&game, false)
+                } else {
+                    write_shadow_fixture(&game, InstallLayout::LooseBundles);
+                    let mut request = env_request(&game, PatchId::Shadow);
+                    request
+                        .params
+                        .options
+                        .set(PatchId::LoadingScreen, "gears", true);
+                    request
+                };
+                if stale {
+                    backup
+                        .ensure_original_bytes(
+                            &game,
+                            &[(PathBuf::from("Bundles2/_.index.bin"), b"old".to_vec())],
+                        )
+                        .unwrap();
+                }
+                put_video(&game, HIDDEN_VIDEO);
+
+                let report = apply_patches_with_store(request, &backup).unwrap();
+
+                assert_eq!(report.gears_note, None);
+                assert_eq!(
+                    video_files(&game),
+                    shown(),
+                    "stale {stale} row {loading_row}"
+                );
+                assert!(is_patched(&game));
+            }
+        }
+    }
+
+    #[test]
+    fn replacing_a_patch_leaves_the_video_as_the_new_selection_says() {
+        let temp = tempfile::tempdir().unwrap();
+        let game = temp.path().join("game");
+        write_loading_fixture(&game, InstallLayout::LooseBundles);
+        put_video(&game, VIDEO);
+        let backup = BackupStore::for_path(temp.path().join("poe2.bak"));
+
+        for gears in [true, false, false, true, true] {
+            apply_patches_with_store(loading_request(&game, gears), &backup).unwrap();
+            let expected = if gears { hidden() } else { shown() };
+            assert_eq!(video_files(&game), expected, "gears {gears}");
+            assert!(is_patched(&game));
+        }
+        restore_backup_with_store(game.clone(), &backup).unwrap();
+        assert_eq!(video_files(&game), shown());
+    }
+
+    #[test]
+    fn stale_restore_shows_the_loading_video() {
+        let temp = tempfile::tempdir().unwrap();
+        let game = fake_install(temp.path(), "game");
+        put_video(&game, HIDDEN_VIDEO);
+        let backup = BackupStore::for_path(temp.path().join("poe2.bak"));
+        backup
+            .ensure_original_bytes(
+                &game,
+                &[(PathBuf::from("Bundles2/_.index.bin"), b"index".to_vec())],
+            )
+            .unwrap();
+
+        let report = restore_backup_with_store(game.clone(), &backup).unwrap();
+
+        assert!(report.backup_removed);
+        assert_eq!(video_files(&game), shown());
+    }
+
+    #[test]
+    fn gears_handle_a_missing_or_doubled_video() {
+        let temp = tempfile::tempdir().unwrap();
+        let game = temp.path().join("game");
+        write_loading_fixture(&game, InstallLayout::LooseBundles);
+        let backup = BackupStore::for_path(temp.path().join("poe2.bak"));
+
+        let report = apply_patches_with_store(loading_request(&game, true), &backup).unwrap();
+        assert_eq!(report.gears_note, Some(GEARS_VIDEO_MISSING));
+        assert!(is_patched(&game));
+        restore_backup_with_store(game.clone(), &backup).unwrap();
+        assert_eq!(video_files(&game), [None, None]);
+        assert!(!game.join("Art").exists());
+
+        put_video(&game, VIDEO);
+        fs::write(game.join(HIDDEN_VIDEO), b"older video").unwrap();
+        let report = apply_patches_with_store(loading_request(&game, true), &backup).unwrap();
+        assert_eq!(report.gears_note, None);
+        assert_eq!(video_files(&game), hidden());
+
+        put_video(&game, VIDEO);
+        fs::write(game.join(HIDDEN_VIDEO), b"older video").unwrap();
+        apply_patches_with_store(loading_request(&game, false), &backup).unwrap();
+        assert_eq!(video_files(&game), shown());
+    }
+
+    #[test]
+    fn a_failed_hide_keeps_the_patch_and_adds_a_note() {
+        let temp = tempfile::tempdir().unwrap();
+        let game = temp.path().join("game");
+        write_loading_fixture(&game, InstallLayout::LooseBundles);
+        put_video(&game, VIDEO);
+        // A folder in the way makes the rename fail on every OS.
+        fs::create_dir_all(game.join(HIDDEN_VIDEO).join("in-the-way")).unwrap();
+        let backup = BackupStore::for_path(temp.path().join("poe2.bak"));
+
+        let report = apply_patches_with_store(loading_request(&game, true), &backup).unwrap();
+
+        assert_eq!(report.gears_note, Some(GEARS_STILL_SHOW));
+        assert_eq!(fs::read(game.join(VIDEO)).unwrap(), VIDEO_BYTES);
+        assert!(is_patched(&game));
+        assert!(backup.has_backup());
+    }
+
+    #[test]
+    fn a_failed_replace_leaves_the_video_shown() {
+        let temp = tempfile::tempdir().unwrap();
+        let game = temp.path().join("game");
+        write_loading_fixture(&game, InstallLayout::LooseBundles);
+        put_video(&game, VIDEO);
+        let backup = BackupStore::for_path(temp.path().join("poe2.bak"));
+        apply_patches_with_store(loading_request(&game, true), &backup).unwrap();
+
+        let err =
+            apply_patches_with_store(env_request(&game, PatchId::Light), &backup).unwrap_err();
+
+        let err = format!("{err:#}");
+        assert!(err.starts_with(PATCH_REMOVED), "{err}");
+        assert!(!is_patched(&game));
+        assert_eq!(video_files(&game), shown());
+    }
+
+    #[test]
+    fn a_stale_apply_with_no_changes_leaves_the_video_alone() {
+        let temp = tempfile::tempdir().unwrap();
+        let game = temp.path().join("game");
+        write_shadow_fixture(&game, InstallLayout::LooseBundles);
+        put_video(&game, HIDDEN_VIDEO);
+        let backup = BackupStore::for_path(temp.path().join("poe2.bak"));
+        backup
+            .ensure_original_bytes(
+                &game,
+                &[(PathBuf::from("Bundles2/_.index.bin"), b"old".to_vec())],
+            )
+            .unwrap();
+
+        let err =
+            apply_patches_with_store(env_request(&game, PatchId::Light), &backup).unwrap_err();
+
+        assert!(
+            format!("{err:#}").contains("produced no changes"),
+            "{err:#}"
+        );
+        assert!(backup.has_backup());
+        assert_eq!(video_files(&game), hidden());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_bundle_write_leaves_the_video_shown() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = tempfile::tempdir().unwrap();
+        let game = temp.path().join("game");
+        write_loading_fixture(&game, InstallLayout::LooseBundles);
+        put_video(&game, VIDEO);
+        let generated = game.join("Bundles2/TinyPoe2Smoother");
+        fs::create_dir_all(&generated).unwrap();
+        fs::set_permissions(&generated, fs::Permissions::from_mode(0o555)).unwrap();
+        let backup = BackupStore::for_path(temp.path().join("poe2.bak"));
+
+        let err = apply_patches_with_store(loading_request(&game, true), &backup).unwrap_err();
+
+        assert!(format!("{err:#}").contains("failed to write"), "{err:#}");
+        assert!(!is_patched(&game));
+        assert_eq!(video_files(&game), shown());
+    }
+
+    #[test]
+    fn a_failed_show_stops_apply_and_restore_before_any_write() {
+        let temp = tempfile::tempdir().unwrap();
+        let game = temp.path().join("game");
+        let source = write_loading_fixture(&game, InstallLayout::LooseBundles);
+        put_video(&game, VIDEO);
+        let backup = BackupStore::for_path(temp.path().join("poe2.bak"));
+        apply_patches_with_store(loading_request(&game, true), &backup).unwrap();
+        // A folder in the way makes the rename back fail on every OS.
+        fs::create_dir_all(game.join(VIDEO).join("in-the-way")).unwrap();
+        let snapshot = || (files_under(&game), fs::read(backup.path()).ok());
+        let patched = snapshot();
+
+        for err in [
+            restore_backup_with_store(game.clone(), &backup).unwrap_err(),
+            apply_patches_with_store(loading_request(&game, false), &backup).unwrap_err(),
+        ] {
+            assert!(format!("{err:#}").contains("failed to put back"), "{err:#}");
+            assert!(!format!("{err:#}").contains(PATCH_REMOVED), "{err:#}");
+            assert_eq!(snapshot(), patched);
+        }
+
+        let index = fs::read(&source).unwrap();
+        fs::write(&source, &backup.entries().unwrap()[0].bytes).unwrap();
+        let stale = snapshot();
+        assert_ne!(fs::read(&source).unwrap(), index);
+        for err in [
+            restore_backup_with_store(game.clone(), &backup).unwrap_err(),
+            apply_patches_with_store(loading_request(&game, true), &backup).unwrap_err(),
+        ] {
+            assert!(format!("{err:#}").contains("failed to put back"), "{err:#}");
+            assert_eq!(snapshot(), stale);
+        }
+    }
+
+    #[test]
+    fn refusals_leave_the_loading_video_alone() {
+        let temp = tempfile::tempdir().unwrap();
+        let game = temp.path().join("game");
+        write_loading_fixture(&game, InstallLayout::LooseBundles);
+        put_video(&game, VIDEO);
+        let backup = BackupStore::for_path(temp.path().join("poe2.bak"));
+        apply_patches_with_store(loading_request(&game, true), &backup).unwrap();
+
+        let lock = backup.lock().unwrap();
+        assert!(restore_backup_with_store(game.clone(), &backup).is_err());
+        assert!(apply_patches_with_store(loading_request(&game, false), &backup).is_err());
+        drop(lock);
+        assert_eq!(video_files(&game), hidden());
+
+        let other = fake_install(temp.path(), "other");
+        put_video(&other, HIDDEN_VIDEO);
+        let other_err = restore_backup_with_store(other.clone(), &backup).unwrap_err();
+        assert!(
+            format!("{other_err:#}").contains("another install"),
+            "{other_err:#}"
+        );
+        let other_err =
+            apply_patches_with_store(env_request(&other, PatchId::Shadow), &backup).unwrap_err();
+        assert!(
+            format!("{other_err:#}").contains("another install"),
+            "{other_err:#}"
+        );
+        assert_eq!(video_files(&other), hidden());
+
+        backup.remove().unwrap();
+        let err = apply_patches_with_store(loading_request(&game, false), &backup).unwrap_err();
+        assert!(
+            format!("{err:#}").contains("no backup was found"),
+            "{err:#}"
+        );
+        assert_eq!(
+            restore_backup_with_store(game.clone(), &backup)
+                .unwrap()
+                .restored_files,
+            0
+        );
+        assert_eq!(video_files(&game), hidden());
+    }
+
+    #[test]
+    fn standalone_leaves_loose_video_files_alone() {
+        let temp = tempfile::tempdir().unwrap();
+        let game = temp.path().join("game");
+        write_loading_fixture(&game, InstallLayout::ContentGgpk);
+        let backup = BackupStore::for_path(temp.path().join("poe2.bak"));
+        for (name, files) in [(HIDDEN_VIDEO, hidden()), (VIDEO, shown())] {
+            let _ = fs::remove_dir_all(game.join("Art"));
+            put_video(&game, name);
+            for gears in [true, false] {
+                let report =
+                    apply_patches_with_store(loading_request(&game, gears), &backup).unwrap();
+                assert_eq!(report.changed_files, if gears { 5 } else { 1 });
+                // This Content.ggpk has no Art folder.
+                assert_eq!(report.gears_note, gears.then_some(GEARS_VIDEO_MISSING));
+                assert!(is_patched(&game));
+                assert_eq!(video_files(&game), files, "{name} gears {gears}");
+            }
+            restore_backup_with_store(game.clone(), &backup).unwrap();
+            assert!(!is_patched(&game));
+            assert_eq!(video_files(&game), files, "{name}");
+        }
+
+        put_video(&game, HIDDEN_VIDEO);
+        fs::remove_file(game.join(VIDEO)).unwrap();
+        backup
+            .ensure_original_bytes(
+                &game,
+                &[(PathBuf::from("Bundles2/_.index.bin"), b"index".to_vec())],
+            )
+            .unwrap();
+        assert!(
+            restore_backup_with_store(game.clone(), &backup)
+                .unwrap()
+                .backup_removed
+        );
+        assert_eq!(video_files(&game), hidden());
+    }
+
+    const GGPK_SHOWN: [u32; 2] = [0xf3f0dc03, 0xf3f0dc03];
+    const GGPK_HIDDEN: [u32; 2] = [0xf3f0dc02, 0xf3f0dc03];
+
+    /// Adds Art like the 1.0 file. Returns where each Loading.bk2 name hash sits, main Art first.
+    fn with_ggpk_videos(game: &Path) -> [u64; 2] {
+        use crate::bundle::store_tests::{
+            MAIN_VIDEOS, read_ggpk_file, write_test_ggpk_with_videos,
+        };
+        let files = ["_.index.bin", "Base.bundle.bin"]
+            .map(|name| (name, read_ggpk_file(game, &format!("Bundles2/{name}"))));
+        let entries = files
+            .each_ref()
+            .map(|(name, bytes)| (*name, bytes.as_slice()));
+        write_test_ggpk_with_videos(&game.join("Content.ggpk"), &entries, &MAIN_VIDEOS, true)
+            .map(Option::unwrap)
+    }
+
+    fn ggpk_video(game: &Path, slots: [u64; 2]) -> [u32; 2] {
+        let content = game.join("Content.ggpk");
+        slots.map(|at| crate::bundle::store_tests::name_hash_at(&content, at))
+    }
+
+    fn hide_ggpk_video(game: &Path) {
+        BundleStore::new(game).hide_ggpk_loading_video().unwrap();
+    }
+
+    fn set_content_read_only(game: &Path, read_only: bool) {
+        let content = game.join("Content.ggpk");
+        let mut permissions = fs::metadata(&content).unwrap().permissions();
+        permissions.set_readonly(read_only);
+        fs::set_permissions(&content, permissions).unwrap();
+    }
+
+    #[test]
+    fn standalone_gears_hide_the_video_and_restore_puts_every_byte_back() {
+        let temp = tempfile::tempdir().unwrap();
+        let game = temp.path().join("game");
+        let source = write_loading_fixture(&game, InstallLayout::ContentGgpk);
+        let slots = with_ggpk_videos(&game);
+        let original = fs::read(&source).unwrap();
+        let backup = BackupStore::for_path(temp.path().join("poe2.bak"));
+
+        let report = apply_patches_with_store(loading_request(&game, true), &backup).unwrap();
+
+        assert_eq!(report.changed_files, 5);
+        assert_eq!(report.gears_note, None);
+        assert_eq!(ggpk_video(&game, slots), GGPK_HIDDEN);
+        let restored = restore_backup_with_store(game.clone(), &backup).unwrap();
+        assert_eq!(restored.restored_files, 1);
+        assert!(!is_patched(&game));
+        assert_eq!(fs::read(&source).unwrap(), original);
+    }
+
+    #[test]
+    fn standalone_apply_without_gears_shows_the_video() {
+        for stale in [false, true] {
+            for loading_row in [false, true] {
+                let temp = tempfile::tempdir().unwrap();
+                let game = temp.path().join("game");
+                let backup = BackupStore::for_path(temp.path().join("poe2.bak"));
+                let request = if loading_row {
+                    write_loading_fixture(&game, InstallLayout::ContentGgpk);
+                    loading_request(&game, false)
+                } else {
+                    write_shadow_fixture(&game, InstallLayout::ContentGgpk);
+                    let mut request = env_request(&game, PatchId::Shadow);
+                    request
+                        .params
+                        .options
+                        .set(PatchId::LoadingScreen, "gears", true);
+                    request
+                };
+                let slots = with_ggpk_videos(&game);
+                if stale {
+                    backup
+                        .ensure_original_bytes(
+                            &game,
+                            &[(PathBuf::from("Bundles2/_.index.bin"), b"old".to_vec())],
+                        )
+                        .unwrap();
+                }
+                hide_ggpk_video(&game);
+
+                let report = apply_patches_with_store(request, &backup).unwrap();
+
+                assert_eq!(report.gears_note, None);
+                assert_eq!(
+                    ggpk_video(&game, slots),
+                    GGPK_SHOWN,
+                    "stale {stale} row {loading_row}"
+                );
+                assert!(is_patched(&game));
+            }
+        }
+    }
+
+    #[test]
+    fn standalone_replace_leaves_the_video_as_the_new_selection_says() {
+        let temp = tempfile::tempdir().unwrap();
+        let game = temp.path().join("game");
+        let source = write_loading_fixture(&game, InstallLayout::ContentGgpk);
+        let slots = with_ggpk_videos(&game);
+        let original = fs::read(&source).unwrap();
+        let backup = BackupStore::for_path(temp.path().join("poe2.bak"));
+
+        for gears in [true, false, false, true, true] {
+            apply_patches_with_store(loading_request(&game, gears), &backup).unwrap();
+            let expected = if gears { GGPK_HIDDEN } else { GGPK_SHOWN };
+            assert_eq!(ggpk_video(&game, slots), expected, "gears {gears}");
+            assert!(is_patched(&game));
+        }
+        restore_backup_with_store(game, &backup).unwrap();
+        assert_eq!(fs::read(&source).unwrap(), original);
+    }
+
+    #[test]
+    fn standalone_stale_restore_shows_the_video() {
+        let temp = tempfile::tempdir().unwrap();
+        let game = temp.path().join("game");
+        write_loading_fixture(&game, InstallLayout::ContentGgpk);
+        let slots = with_ggpk_videos(&game);
+        hide_ggpk_video(&game);
+        let backup = BackupStore::for_path(temp.path().join("poe2.bak"));
+        backup
+            .ensure_original_bytes(
+                &game,
+                &[(PathBuf::from("Bundles2/_.index.bin"), b"index".to_vec())],
+            )
+            .unwrap();
+
+        let report = restore_backup_with_store(game.clone(), &backup).unwrap();
+
+        assert!(report.backup_removed);
+        assert_eq!(ggpk_video(&game, slots), GGPK_SHOWN);
+    }
+
+    #[test]
+    fn standalone_refusals_leave_the_video_alone() {
+        let temp = tempfile::tempdir().unwrap();
+        let game = temp.path().join("game");
+        write_loading_fixture(&game, InstallLayout::ContentGgpk);
+        let slots = with_ggpk_videos(&game);
+        let backup = BackupStore::for_path(temp.path().join("poe2.bak"));
+        apply_patches_with_store(loading_request(&game, true), &backup).unwrap();
+
+        let lock = backup.lock().unwrap();
+        assert!(restore_backup_with_store(game.clone(), &backup).is_err());
+        assert!(apply_patches_with_store(loading_request(&game, false), &backup).is_err());
+        drop(lock);
+        assert_eq!(ggpk_video(&game, slots), GGPK_HIDDEN);
+
+        let other = temp.path().join("other");
+        write_loading_fixture(&other, InstallLayout::ContentGgpk);
+        let other_slots = with_ggpk_videos(&other);
+        hide_ggpk_video(&other);
+        for err in [
+            restore_backup_with_store(other.clone(), &backup).unwrap_err(),
+            apply_patches_with_store(loading_request(&other, false), &backup).unwrap_err(),
+        ] {
+            assert!(format!("{err:#}").contains("another install"), "{err:#}");
+        }
+        assert_eq!(ggpk_video(&other, other_slots), GGPK_HIDDEN);
+
+        backup.remove().unwrap();
+        let err = apply_patches_with_store(loading_request(&game, false), &backup).unwrap_err();
+        assert!(
+            format!("{err:#}").contains("no backup was found"),
+            "{err:#}"
+        );
+        assert_eq!(
+            restore_backup_with_store(game.clone(), &backup)
+                .unwrap()
+                .restored_files,
+            0
+        );
+        assert_eq!(ggpk_video(&game, slots), GGPK_HIDDEN);
+    }
+
+    #[test]
+    fn standalone_failed_patch_write_leaves_the_video_shown() {
+        use crate::bundle::store_tests::{before_recheck, retag_live_folders};
+        let temp = tempfile::tempdir().unwrap();
+        let game = temp.path().join("game");
+        write_loading_fixture(&game, InstallLayout::ContentGgpk);
+        let slots = with_ggpk_videos(&game);
+        hide_ggpk_video(&game);
+        let backup = BackupStore::for_path(temp.path().join("poe2.bak"));
+
+        before_recheck(retag_live_folders);
+        let err = apply_patches_with_store(loading_request(&game, true), &backup).unwrap_err();
+
+        assert!(
+            format!("{err:#}").contains("changed while patching"),
+            "{err:#}"
+        );
+        assert!(!is_patched(&game));
+        assert_eq!(ggpk_video(&game, slots), GGPK_SHOWN);
+    }
+
+    #[test]
+    fn standalone_failed_hide_keeps_the_patch_and_adds_a_note() {
+        use crate::bundle::store_tests::{before_recheck, main_video_neighbor, overwrite};
+        for note in [GEARS_VIDEO_MISSING, GEARS_STILL_SHOW] {
+            let temp = tempfile::tempdir().unwrap();
+            let game = temp.path().join("game");
+            write_loading_fixture(&game, InstallLayout::ContentGgpk);
+            let slots = with_ggpk_videos(&game);
+            let backup = BackupStore::for_path(temp.path().join("poe2.bak"));
+            if note == GEARS_VIDEO_MISSING {
+                let taken = main_video_neighbor(slots[0]);
+                overwrite(
+                    &game.join("Content.ggpk"),
+                    taken,
+                    &GGPK_HIDDEN[0].to_le_bytes(),
+                );
+            } else {
+                // The patch write keeps its open handle, so only the hide after it fails.
+                before_recheck(|game| set_content_read_only(game, true));
+            }
+
+            let report = apply_patches_with_store(loading_request(&game, true), &backup).unwrap();
+
+            set_content_read_only(&game, false);
+            assert_eq!(report.gears_note, Some(note));
+            assert!(is_patched(&game));
+            assert!(backup.has_backup());
+            assert_eq!(ggpk_video(&game, slots), GGPK_SHOWN);
+        }
+    }
+
+    #[test]
+    fn standalone_failed_show_stops_apply_and_restore_before_any_write() {
+        for stale in [false, true] {
+            let temp = tempfile::tempdir().unwrap();
+            let game = temp.path().join("game");
+            write_loading_fixture(&game, InstallLayout::ContentGgpk);
+            let slots = with_ggpk_videos(&game);
+            let backup = BackupStore::for_path(temp.path().join("poe2.bak"));
+            if stale {
+                hide_ggpk_video(&game);
+                backup
+                    .ensure_original_bytes(
+                        &game,
+                        &[(PathBuf::from("Bundles2/_.index.bin"), b"index".to_vec())],
+                    )
+                    .unwrap();
+            } else {
+                apply_patches_with_store(loading_request(&game, true), &backup).unwrap();
+            }
+            set_content_read_only(&game, true);
+            let snapshot = || (files_under(&game), fs::read(backup.path()).ok());
+            let before = snapshot();
+
+            for err in [
+                restore_backup_with_store(game.clone(), &backup).unwrap_err(),
+                apply_patches_with_store(loading_request(&game, stale), &backup).unwrap_err(),
+            ] {
+                let err = format!("{err:#}");
+                assert!(err.contains("failed to put back"), "{err}");
+                assert!(!err.contains(PATCH_REMOVED), "{err}");
+                assert_eq!(snapshot(), before, "stale {stale}");
+            }
+            set_content_read_only(&game, false);
+            assert_eq!(ggpk_video(&game, slots), GGPK_HIDDEN);
+        }
+    }
+
+    #[test]
+    fn standalone_video_show_cannot_resolve_never_blocks_restore_or_apply() {
+        use crate::bundle::store_tests::overwrite;
+        let temp = tempfile::tempdir().unwrap();
+        let game = temp.path().join("game");
+        write_loading_fixture(&game, InstallLayout::ContentGgpk);
+        let slots = with_ggpk_videos(&game);
+        let backup = BackupStore::for_path(temp.path().join("poe2.bak"));
+        apply_patches_with_store(loading_request(&game, true), &backup).unwrap();
+        // A game update rewrote Videos without the hidden entry.
+        overwrite(&game.join("Content.ggpk"), slots[0], &7u32.to_le_bytes());
+
+        apply_patches_with_store(loading_request(&game, false), &backup).unwrap();
+        assert!(is_patched(&game));
+        let restored = restore_backup_with_store(game.clone(), &backup).unwrap();
+
+        assert_eq!(restored.restored_files, 1);
+        assert!(!is_patched(&game));
+        assert_eq!(ggpk_video(&game, slots), [7, GGPK_SHOWN[1]]);
+    }
+
+    #[test]
+    fn another_tool_blocks_apply_and_restore_until_a_repair_both_layouts() {
+        use crate::bundle::store_tests::patch_test_ggpk;
+        for layout in [InstallLayout::LooseBundles, InstallLayout::ContentGgpk] {
+            for names in OTHER_TOOL_INDEXES {
+                for with_backup in [true, false] {
+                    let temp = tempfile::tempdir().unwrap();
+                    let game = temp.path().join("game");
+                    let (source, path, original_data) = write_shadow_fixture(&game, layout);
+                    let repaired = fs::read(&source).unwrap();
+                    let backup = BackupStore::for_path(temp.path().join("poe2.bak"));
+                    let changed = test_index_bytes(names);
+                    match layout {
+                        InstallLayout::LooseBundles => {
+                            if with_backup {
+                                backup
+                                    .ensure_original_bytes(
+                                        &game,
+                                        &[(
+                                            PathBuf::from("Bundles2/_.index.bin"),
+                                            test_index_bytes(&[]),
+                                        )],
+                                    )
+                                    .unwrap();
+                            }
+                            let generated = game.join("Bundles2/TinyPoe2Smoother");
+                            fs::create_dir_all(&generated).unwrap();
+                            fs::write(generated.join("0.bundle.bin"), b"ours").unwrap();
+                            fs::write(&source, &changed).unwrap();
+                        }
+                        InstallLayout::ContentGgpk => {
+                            let meta =
+                                patch_test_ggpk(&game, "Folders/TinyPoe2Smoother_0", &changed);
+                            if with_backup {
+                                backup.ensure_ggpk_backup_meta(&game, meta).unwrap();
+                            }
+                        }
+                    }
+
+                    assert_other_tool_refused(&game, &backup, layout);
+
+                    fs::write(&source, &repaired).unwrap();
+                    apply_patches_with_store(env_request(&game, PatchId::Shadow), &backup).unwrap();
+                    let restored = restore_backup_with_store(game.clone(), &backup).unwrap();
+                    assert_eq!(restored.restored_files, 1);
+                    assert!(!backup.has_backup());
+                    assert_eq!(fs::read(&source).unwrap(), repaired);
+                    assert!(!game.join("Bundles2/TinyPoe2Smoother").exists());
+                    let mut store = BundleStore::new(&game);
+                    let index = store.open_index().unwrap();
+                    assert_eq!(store.read_file(&index, path).unwrap(), original_data);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn steam_restore_refuses_a_backup_index_that_is_already_patched() {
+        for saved in [&["LibGGPK3/0"][..], &["TinyPoe2Smoother/0"][..]] {
+            let temp = tempfile::tempdir().unwrap();
+            let game = fake_install(temp.path(), "game");
+            let index = game.join("Bundles2/_.index.bin");
+            let backup = BackupStore::for_path(temp.path().join("poe2.bak"));
+            backup
+                .ensure_original_bytes(
+                    &game,
+                    &[(
+                        PathBuf::from("Bundles2/_.index.bin"),
+                        test_index_bytes(saved),
+                    )],
+                )
+                .unwrap();
+            let live = test_index_bytes(&["TinyPoe2Smoother/0"]);
+            fs::write(&index, &live).unwrap();
+
+            for err in [
+                restore_backup_with_store(game.clone(), &backup).unwrap_err(),
+                apply_patches_with_store(env_request(&game, PatchId::Shadow), &backup).unwrap_err(),
+            ] {
+                let err = format!("{err:#}");
+                assert!(err.contains("already patched"), "{saved:?} {err}");
+                assert!(err.contains("Verify the game files in Steam"), "{err}");
+                assert!(!err.contains(PATCH_REMOVED), "{err}");
+                assert_eq!(fs::read(&index).unwrap(), live);
+                assert!(backup.has_backup());
+            }
+        }
+    }
+
+    #[test]
+    fn steam_apply_refuses_an_index_that_changed_while_preparing() {
+        let temp = tempfile::tempdir().unwrap();
+        let game = temp.path().join("game");
+        write_shadow_fixture(&game, InstallLayout::LooseBundles);
+        put_video(&game, HIDDEN_VIDEO);
+        let index = game.join("Bundles2/_.index.bin");
+        let backup = BackupStore::for_path(temp.path().join("poe2.bak"));
+
+        BEFORE_STEAM_RECHECK.set(Some(|game| {
+            let index = game.join("Bundles2/_.index.bin");
+            let mut bytes = fs::read(&index).unwrap();
+            bytes.push(0);
+            fs::write(&index, bytes).unwrap();
+        }));
+        let changed_by_hook = {
+            let mut bytes = fs::read(&index).unwrap();
+            bytes.push(0);
+            bytes
+        };
+        let err =
+            apply_patches_with_store(env_request(&game, PatchId::Shadow), &backup).unwrap_err();
+
+        assert!(
+            format!("{err:#}").contains("changed while preparing patch"),
+            "{err:#}"
+        );
+        assert_eq!(fs::read(&index).unwrap(), changed_by_hook);
+        assert!(!backup.has_backup());
+        assert!(!game.join("Bundles2/TinyPoe2Smoother").exists());
+        assert_eq!(video_files(&game), hidden());
     }
 
     #[test]
@@ -1078,19 +2531,32 @@ mod tests {
     }
 
     #[test]
-    fn currently_patched_index_blocks_apply() {
+    fn another_tool_blocks_apply() {
+        let backup_path = Path::new("/tmp/poe2.bak");
+
+        for layout in [InstallLayout::LooseBundles, InstallLayout::ContentGgpk] {
+            let err = ensure_can_apply(PatchState::ForeignEdit, backup_path, layout)
+                .unwrap_err()
+                .to_string();
+
+            assert!(err.contains("another tool changed the game files"), "{err}");
+            assert!(err.contains(repair_steps(layout)), "{err}");
+            for name in ["tiny-poe2smoother", "LibGGPK", "PoeRedux"] {
+                assert!(!err.contains(name), "{err}");
+            }
+        }
+    }
+
+    #[test]
+    fn missing_backup_blocks_apply() {
         let backup_path = Path::new("/tmp/poe2.bak");
 
         let layout = InstallLayout::ContentGgpk;
-        let with_backup = ensure_can_apply(PatchState::Patched, backup_path, layout)
-            .unwrap_err()
-            .to_string();
         let without_backup =
             ensure_can_apply(PatchState::PatchedMissingBackup, backup_path, layout)
                 .unwrap_err()
                 .to_string();
 
-        assert!(with_backup.contains("already patched"));
         assert!(without_backup.contains("no backup was found"));
         assert!(without_backup.contains("PackCheck"));
     }
@@ -1149,8 +2615,12 @@ mod tests {
         let b = fake_install(temp.path(), "b");
         let backup = BackupStore::for_path(temp.path().join("poe2.bak"));
         assert_eq!(
-            install_patch_state(&backup, &b, false),
+            install_patch_state(&backup, &b, false, false, || false),
             (PatchState::Clean, None)
+        );
+        assert_eq!(
+            install_patch_state(&backup, &b, false, true, || false),
+            (PatchState::ForeignEdit, None)
         );
         backup
             .ensure_original_bytes(
@@ -1160,15 +2630,26 @@ mod tests {
             .unwrap();
 
         assert_eq!(
-            install_patch_state(&backup, &a, true),
+            install_patch_state(&backup, &a, true, false, || false),
             (PatchState::Patched, None)
         );
         assert_eq!(
-            install_patch_state(&backup, &a, false),
+            install_patch_state(&backup, &a, false, false, || false),
             (PatchState::StaleBackup, None)
         );
         assert_eq!(
-            install_patch_state(&backup, &b, false),
+            install_patch_state(&backup, &a, true, true, || false),
+            (PatchState::ForeignEdit, None)
+        );
+        assert_eq!(
+            install_patch_state(&backup, &b, false, false, || false),
+            (
+                PatchState::OtherInstallBackup,
+                Some(fs::canonicalize(&a).unwrap())
+            )
+        );
+        assert_eq!(
+            install_patch_state(&backup, &b, false, true, || false),
             (
                 PatchState::OtherInstallBackup,
                 Some(fs::canonicalize(&a).unwrap())
@@ -1176,7 +2657,7 @@ mod tests {
         );
         fs::remove_dir_all(&a).unwrap();
         assert_eq!(
-            install_patch_state(&backup, &b, false),
+            install_patch_state(&backup, &b, false, false, || false),
             (PatchState::StaleBackup, None)
         );
     }
@@ -1220,7 +2701,7 @@ mod tests {
         fs::remove_file(&alias).unwrap();
 
         assert_eq!(
-            install_patch_state(&backup, &b, false),
+            install_patch_state(&backup, &b, false, false, || false),
             (
                 PatchState::OtherInstallBackup,
                 Some(fs::canonicalize(&a).unwrap())

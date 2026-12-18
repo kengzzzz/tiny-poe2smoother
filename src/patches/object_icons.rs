@@ -33,11 +33,12 @@ pub enum ObjectKind {
     Expedition,
     Delirium,
     Ritual,
+    Supplies,
     Quest,
 }
 
 impl ObjectKind {
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
         Self::Checkpoints,
         Self::Waypoints,
         Self::Exits,
@@ -49,6 +50,7 @@ impl ObjectKind {
         Self::Expedition,
         Self::Delirium,
         Self::Ritual,
+        Self::Supplies,
         Self::Quest,
     ];
 
@@ -66,6 +68,7 @@ impl ObjectKind {
             Self::Expedition => "expedition",
             Self::Delirium => "delirium",
             Self::Ritual => "ritual",
+            Self::Supplies => "supplies",
             Self::Quest => "quest",
         }
     }
@@ -89,6 +92,7 @@ pub struct ObjectIconStyle {
     pub expedition: MarkerIcon,
     pub delirium: MarkerIcon,
     pub ritual: MarkerIcon,
+    pub supplies: MarkerIcon,
     pub quest: MarkerIcon,
 }
 
@@ -109,6 +113,7 @@ impl ObjectIconStyle {
         expedition: small(IconColor::Brown, IconShape::Kite),
         delirium: small(IconColor::White, IconShape::Pentagon),
         ritual: small(IconColor::Red, IconShape::Circle),
+        supplies: small(IconColor::Green, IconShape::Square),
         quest: small(IconColor::Yellow, IconShape::UpsideDownHouse),
     };
 
@@ -125,6 +130,7 @@ impl ObjectIconStyle {
             ObjectKind::Expedition => &self.expedition,
             ObjectKind::Delirium => &self.delirium,
             ObjectKind::Ritual => &self.ritual,
+            ObjectKind::Supplies => &self.supplies,
             ObjectKind::Quest => &self.quest,
         }
     }
@@ -142,6 +148,7 @@ impl ObjectIconStyle {
             ObjectKind::Expedition => &mut self.expedition,
             ObjectKind::Delirium => &mut self.delirium,
             ObjectKind::Ritual => &mut self.ritual,
+            ObjectKind::Supplies => &mut self.supplies,
             ObjectKind::Quest => &mut self.quest,
         }
     }
@@ -201,7 +208,21 @@ const SHOW_ON_TRANSITION: &[Hook] = &[
     hook("Transitionable", "create_transitioned", Action::Show),
     hook("Transitionable", "on_untransition", Action::Hide),
 ];
-const HOOK_SETS: [&[Hook]; 7] = [
+/// Its `visible` 2 only turns targeting on, so the marker keeps its last state.
+const CHYME_RETURN_HOOKS: &[Hook] = &[
+    hook("StateMachine", "on_state_visible_0", Action::Hide),
+    hook("StateMachine", "create_state_visible_0", Action::Hide),
+    hook("StateMachine", "on_state_visible_1", Action::Show),
+    hook("StateMachine", "create_state_visible_1", Action::Show),
+    hook("Functions", "non_targetable", Action::Hide),
+];
+/// Its `create_state_visible_1` turns rendering on without showing the game's own icon.
+const SIMULACRUM_SHARD_HOOKS: &[Hook] = &[hook(
+    "StateMachine",
+    "create_state_visible_1",
+    Action::ShowUnlessDetonated,
+)];
+const HOOK_SETS: [&[Hook]; 9] = [
     SHRINE_HOOKS,
     BREACH_HOOKS,
     ABYSS_PIT_HOOKS,
@@ -209,6 +230,8 @@ const HOOK_SETS: [&[Hook]; 7] = [
     HIDE_ON_TRANSITION,
     SHOW_ON_TRANSITION,
     DELIRIUM_HOOKS,
+    CHYME_RETURN_HOOKS,
+    SIMULACRUM_SHARD_HOOKS,
 ];
 const CONSTRUCTION: &str = "on_construction_complete";
 const DELETE: &str = "on_delete";
@@ -265,8 +288,74 @@ const ROOTS: &[(ObjectKind, &str, &[Hook])] = &[
         &[],
     ),
     (
+        ObjectKind::Waypoints,
+        "metadata/miscellaneousobjects/waypoint_longactivationradius.ot",
+        &[],
+    ),
+    (
         ObjectKind::Exits,
         "metadata/miscellaneousobjects/areatransition.ot",
+        &[],
+    ),
+    (
+        ObjectKind::Exits,
+        "metadata/miscellaneousobjects/delirium/deliriumshardseethingchymereturn.ot",
+        CHYME_RETURN_HOOKS,
+    ),
+    // By path, because finding exits by icon would also take the Sanctum floor end portal.
+    (
+        ObjectKind::Exits,
+        "metadata/doodads/maps/birdlevel/birdportal.ot",
+        &[],
+    ),
+    (
+        ObjectKind::Exits,
+        "metadata/terrain/gallows/act2/2_10_1/objects/quarrycrane_exitportal.ot",
+        &[],
+    ),
+    (
+        ObjectKind::Exits,
+        "metadata/terrain/gallows/act2/2_10_2/objects/foundrycrane_exitportal.ot",
+        &[],
+    ),
+    (
+        ObjectKind::Exits,
+        "metadata/terrain/gallows/act2/2_13/objects/sanctumentrancetransition.ot",
+        &[],
+    ),
+    (
+        ObjectKind::Exits,
+        "metadata/terrain/gallows/act3/3_10/objects/bosslifttransition.ot",
+        &[],
+    ),
+    (
+        ObjectKind::Exits,
+        "metadata/terrain/gallows/act3/3_10/objects/continueportal.ot",
+        &[],
+    ),
+    (
+        ObjectKind::Exits,
+        "metadata/terrain/gallows/act3/3_town/objects/sunkencityentrance.ot",
+        &[],
+    ),
+    (
+        ObjectKind::Exits,
+        "metadata/terrain/gallows/leagues/incursion/objects/hubtransition.ot",
+        &[],
+    ),
+    (
+        ObjectKind::Exits,
+        "metadata/terrain/hideouts/bird/objects/laddertransition.ot",
+        &[],
+    ),
+    (
+        ObjectKind::Exits,
+        "metadata/terrain/hideouts/canopy/objects/canopy_areatransition.ot",
+        &[],
+    ),
+    (
+        ObjectKind::Exits,
+        "metadata/terrain/missions/hideouts/arenainfinitehunger/objects/sideareaportal.ot",
         &[],
     ),
     (
@@ -325,6 +414,11 @@ const ROOTS: &[(ObjectKind, &str, &[Hook])] = &[
         &[],
     ),
     (
+        ObjectKind::Breaches,
+        "metadata/miscellaneousobjects/brequel/brequelstabiliserfortress.ot",
+        &[],
+    ),
+    (
         ObjectKind::Abyss,
         "metadata/miscellaneousobjects/abyss/abysscrack.ot",
         &[],
@@ -379,6 +473,28 @@ const ROOTS: &[(ObjectKind, &str, &[Hook])] = &[
         "metadata/miscellaneousobjects/delirium/deliriumadddelimodstorares.ot",
         DELIRIUM_HOOKS,
     ),
+    // These show and hide their own icon, which the marker copies.
+    (
+        ObjectKind::Delirium,
+        "metadata/terrain/gallows/leagues/delirium/objects/simulacrumescalationshardboss.ot",
+        &[],
+    ),
+    (
+        ObjectKind::Delirium,
+        "metadata/terrain/gallows/leagues/delirium/objects/simulacrumescalationshardelite.ot",
+        SIMULACRUM_SHARD_HOOKS,
+    ),
+    (
+        ObjectKind::Delirium,
+        "metadata/terrain/gallows/leagues/delirium/objects/simulacrumescalationshardmods.ot",
+        SIMULACRUM_SHARD_HOOKS,
+    ),
+    // By path, because a Conquerors mission marker uses the same ConquerorsEncounter icon.
+    (
+        ObjectKind::Supplies,
+        "metadata/chests/conquerors/supplieschestbase.ot",
+        &[],
+    ),
 ];
 
 #[derive(Debug, Default)]
@@ -425,8 +541,8 @@ struct Template {
     /// Its own client handlers the patch may add to. A child's handler replaces the one it
     /// inherits, so adding one means copying what it replaces.
     handlers: Vec<OwnHandler>,
-    /// Bits of the monster marker handlers its own client part writes.
-    monster_hooks: u8,
+    /// Bits of the monster script handlers its own client part writes.
+    monster_hooks: u16,
 }
 
 #[derive(Debug)]
@@ -499,9 +615,9 @@ pub(super) fn load_templates(store: &BundleStore, index: &BundleIndex) -> Result
 }
 
 impl Templates {
-    /// Templates that extend `root` at any depth, with the monster marker handlers each one
+    /// Templates that extend `root` at any depth, with the monster script handlers each one
     /// writes itself.
-    pub(super) fn descendants(&self, root: &str) -> Vec<(&str, u8)> {
+    pub(super) fn descendants(&self, root: &str) -> Vec<(&str, u16)> {
         let mut children: HashMap<&str, Vec<(&str, &Template)>> = HashMap::new();
         for (key, template) in &self.0 {
             for parent in &template.parents {
@@ -523,6 +639,20 @@ impl Templates {
             }
         }
         out
+    }
+
+    /// `None` when the template is missing or failed to decode or scan.
+    pub(super) fn shared_components(&self, path: &str) -> Option<&[String]> {
+        self.0
+            .get(&path.to_ascii_lowercase())
+            .map(|template| template.components.as_slice())
+    }
+
+    /// `None` when the template is missing or failed to decode or scan.
+    pub(super) fn monster_hooks(&self, path: &str) -> Option<(&str, u16)> {
+        self.0
+            .get(&path.to_ascii_lowercase())
+            .map(|template| (template.path.as_str(), template.monster_hooks))
     }
 }
 
@@ -927,7 +1057,10 @@ impl<'a> Planner<'a> {
                         || template.parents.len() > 1
                         || template.defines(hook.component, hook.handler);
                     // A client block may only use a component the shared part declares.
-                    if here && self.has_component(node.key, hook.component) {
+                    // Functions is a client script table, not a component.
+                    let declared = hook.component == "Functions"
+                        || self.has_component(node.key, hook.component);
+                    if here && declared {
                         self.add(
                             node.key,
                             (hook.component, hook.handler),
@@ -1496,7 +1629,7 @@ fn block_keys(body: &str) -> Vec<(String, String)> {
 }
 
 /// `text` with every comment outside quotes blanked, keeping its line breaks.
-fn without_comments(text: &str) -> String {
+pub(super) fn without_comments(text: &str) -> String {
     let mut bytes = text.as_bytes().to_vec();
     let mut quote = None;
     let mut i = 0;
@@ -1833,22 +1966,22 @@ fn splice(text: &str, at: usize, add: &str) -> String {
     out
 }
 
-/// Adds each `(component, handler, code)` to the start of every copy of that client handler
-/// the text already has. It never adds a handler, because a new one would replace the one
-/// the template inherits. Which copy the game runs when there are several is unknown.
+/// Every copy gets the call since any may run. A new handler would replace the inherited one.
 pub(super) fn add_to_own_handlers(
     text: &str,
-    calls: &[(&'static str, &'static str, &'static str)],
-) -> Option<String> {
+    calls: &[(&str, &str, &str)],
+) -> Option<(String, bool)> {
     if !balanced(text) {
         return None;
     }
     let mut out = text.to_string();
+    let mut found_all = true;
     for &(component, handler, code) in calls {
         let slots = client_handler_slots(&out, component, handler)?;
+        found_all &= !slots.is_empty();
         out = insert_into_slots(&out, slots, code);
     }
-    balanced(&out).then_some(out)
+    balanced(&out).then_some((out, found_all))
 }
 
 /// Every copy of a client handler, over all `client` blocks and repeated components.
@@ -2745,11 +2878,20 @@ mod tests {
             ("on_state_detonate_1", hide),
             ("create_state_detonate_1", hide),
         ];
+        let simulacrum_shard = [("create_state_visible_1", delirium.as_str())];
         let checkpoint = "LootFilterSmallPinkStar";
         let essence = "LootFilterSmallPurpleHexagon";
         let strongbox = "LootFilterSmallYellowSquare";
         let red_moon = "LootFilterSmallRedMoon";
         let pentagon = "LootFilterSmallWhitePentagon";
+        let triangle = "LootFilterSmallOrangeTriangle";
+        let chyme_return = [
+            ("on_state_visible_0", hide),
+            ("create_state_visible_0", hide),
+            ("on_state_visible_1", show),
+            ("create_state_visible_1", show),
+            ("non_targetable", hide),
+        ];
         type Root<'h> = (
             ObjectKind,
             &'static str,
@@ -2788,9 +2930,87 @@ mod tests {
                 &[],
             ),
             (
+                ObjectKind::Waypoints,
+                "metadata/miscellaneousobjects/waypoint_longactivationradius.ot",
+                "LootFilterSmallCyanDiamond",
+                &[],
+            ),
+            (
                 ObjectKind::Exits,
                 "metadata/miscellaneousobjects/areatransition.ot",
-                "LootFilterSmallOrangeTriangle",
+                triangle,
+                &[],
+            ),
+            (
+                ObjectKind::Exits,
+                "metadata/miscellaneousobjects/delirium/deliriumshardseethingchymereturn.ot",
+                triangle,
+                &chyme_return,
+            ),
+            (
+                ObjectKind::Exits,
+                "metadata/doodads/maps/birdlevel/birdportal.ot",
+                triangle,
+                &[],
+            ),
+            (
+                ObjectKind::Exits,
+                "metadata/terrain/gallows/act2/2_10_1/objects/quarrycrane_exitportal.ot",
+                triangle,
+                &[],
+            ),
+            (
+                ObjectKind::Exits,
+                "metadata/terrain/gallows/act2/2_10_2/objects/foundrycrane_exitportal.ot",
+                triangle,
+                &[],
+            ),
+            (
+                ObjectKind::Exits,
+                "metadata/terrain/gallows/act2/2_13/objects/sanctumentrancetransition.ot",
+                triangle,
+                &[],
+            ),
+            (
+                ObjectKind::Exits,
+                "metadata/terrain/gallows/act3/3_10/objects/bosslifttransition.ot",
+                triangle,
+                &[],
+            ),
+            (
+                ObjectKind::Exits,
+                "metadata/terrain/gallows/act3/3_10/objects/continueportal.ot",
+                triangle,
+                &[],
+            ),
+            (
+                ObjectKind::Exits,
+                "metadata/terrain/gallows/act3/3_town/objects/sunkencityentrance.ot",
+                triangle,
+                &[],
+            ),
+            (
+                ObjectKind::Exits,
+                "metadata/terrain/gallows/leagues/incursion/objects/hubtransition.ot",
+                triangle,
+                &[],
+            ),
+            (
+                ObjectKind::Exits,
+                "metadata/terrain/hideouts/bird/objects/laddertransition.ot",
+                triangle,
+                &[],
+            ),
+            (
+                ObjectKind::Exits,
+                "metadata/terrain/hideouts/canopy/objects/canopy_areatransition.ot",
+                triangle,
+                &[],
+            ),
+            (
+                ObjectKind::Exits,
+                "metadata/terrain/missions/hideouts/arenainfinitehunger/objects/sideareaportal.ot",
+                triangle,
                 &[],
             ),
             (
@@ -2856,6 +3076,12 @@ mod tests {
             (
                 ObjectKind::Breaches,
                 "metadata/miscellaneousobjects/brequel/brequelstabiliser.ot",
+                red_moon,
+                &[],
+            ),
+            (
+                ObjectKind::Breaches,
+                "metadata/miscellaneousobjects/brequel/brequelstabiliserfortress.ot",
                 red_moon,
                 &[],
             ),
@@ -2926,6 +3152,30 @@ mod tests {
                 &shard,
             ),
             (
+                ObjectKind::Delirium,
+                "metadata/terrain/gallows/leagues/delirium/objects/simulacrumescalationshardboss.ot",
+                pentagon,
+                &[],
+            ),
+            (
+                ObjectKind::Delirium,
+                "metadata/terrain/gallows/leagues/delirium/objects/simulacrumescalationshardelite.ot",
+                pentagon,
+                &simulacrum_shard,
+            ),
+            (
+                ObjectKind::Delirium,
+                "metadata/terrain/gallows/leagues/delirium/objects/simulacrumescalationshardmods.ot",
+                pentagon,
+                &simulacrum_shard,
+            ),
+            (
+                ObjectKind::Supplies,
+                "metadata/chests/conquerors/supplieschestbase.ot",
+                "LootFilterSmallGreenSquare",
+                &[],
+            ),
+            (
                 ObjectKind::Ritual,
                 "metadata/misc/rune.ot",
                 "LootFilterSmallRedCircle",
@@ -2984,6 +3234,183 @@ mod tests {
                 .sum();
             assert_eq!(out.matches("tps_obj_seen = 1;").count(), actions, "{path}");
         }
+    }
+
+    const CHEST: &str = "metadata/chests/chest.ot";
+    const CHEST_TEXT: &str =
+        "version 3\nextends \"nothing\"\n\nBaseEvents\n{\n\tserver_only = true\n}\n\nChest\n{\n}\n";
+    const SUPPLIES: &str = "metadata/chests/conquerors/supplieschestbase.ot";
+    /// The game's file, with LF line ends like the other fixtures.
+    const SUPPLIES_TEXT: &str = "version 3\nextends \"Metadata/Chests/Chest\"\n\nStateMachine\n{\n\tdefine_shared_state =\n\t\"\n\t\tunlocked;\n\t\topened;\n\t\"\n}\n\nMinimapIcon\n{\n\ticon = \"ConquerorsEncounter\"\n}\n\nTriggerableBlockage\n{\n\tstart_blocked = true\n\tsave_as_diff = true\n}\n\n\n\nclient\n{\n\tStateMachine\n\t{\n\t\ton_or_create_state_unlocked_0 = { DisableTargetable(); }\n\t\ton_or_create_state_unlocked_1 = { EnableTargetable(); }\n\t\ton_or_create_state_opened_1 = { SetMinimapIcon( 'ConquerorsEncounterInactive' ); }\n\t}\n\n\tFunctions\n\t{\n\t\tGetSuppliesAudio = { PlaySoundEffect( 'event:/Sound Effects/Gameplay/4.0/Leagues/Conquerors/CoWPickupSuppliesSG', bone:'root_jntBnd' ); }\n\t}\n}";
+
+    #[test]
+    fn supply_chests_are_their_own_kind_and_drop_the_marker_when_opened() {
+        let campaign = "metadata/chests/conquerors/supplieschestcampaign.ot";
+        let strongbox = "metadata/chests/strongboxes/strongbox.ot";
+        let mission = "metadata/miscellaneousobjects/conquerors/g1_2encounterminimapicon.ot";
+        let files = [
+            (CHEST, CHEST_TEXT),
+            (SUPPLIES, SUPPLIES_TEXT),
+            (
+                campaign,
+                "version 3\nextends \"Metadata/Chests/Conquerors/SuppliesChestBase\"\n\n",
+            ),
+            (
+                strongbox,
+                "version 3\nextends \"Metadata/Chests/Chest\"\n\nMinimapIcon\n{\n\ticon = \"Strongbox\"\n}\n",
+            ),
+            (
+                mission,
+                "version 3\nextends \"nothing\"\n\nBaseEvents\n{\n}\n\nMinimapIcon\n{\n\ticon = \"ConquerorsEncounter\"\n}\n",
+            ),
+        ];
+        let plan = plan_for(&files, &[ObjectKind::Supplies], &ObjectIconStyle::DEFAULT);
+        assert!(plan.targets(SUPPLIES));
+        for path in [CHEST, campaign, strongbox, mission] {
+            assert!(!plan.targets(path), "{path}");
+        }
+
+        let out = patched(&plan, SUPPLIES, SUPPLIES_TEXT);
+        assert!(out.contains("this.tps_obj.SetMinimapIcon( LootFilterSmallGreenSquare )"));
+        let out = collapsed(&out);
+        assert!(
+            out.contains("on_or_create_state_unlocked_0 = { DisableTargetable(); }"),
+            "{out}"
+        );
+        assert!(out.contains(
+            "on_or_create_state_opened_1 = { SetMinimapIcon( 'ConquerorsEncounterInactive' ); this.tps_obj_seen = 1; this.tps_obj_vis = 0; Call( tps_obj_sync ); }"
+        ), "{out}");
+        assert_eq!(out.matches("Functions {").count(), 1, "{out}");
+        let functions = block(&out, "Functions {");
+        assert!(functions.contains("tps_obj_sync ="), "{functions}");
+        assert!(functions.contains("GetSuppliesAudio = {"), "{functions}");
+        assert_cleans_up(&out);
+        assert!(balanced(&out));
+
+        let strongboxes = plan_for(
+            &files,
+            &[ObjectKind::Strongboxes],
+            &ObjectIconStyle::DEFAULT,
+        );
+        assert!(strongboxes.targets(strongbox));
+        assert!(!strongboxes.targets(SUPPLIES));
+    }
+
+    const CHYME_RETURN: &str =
+        "metadata/miscellaneousobjects/delirium/deliriumshardseethingchymereturn.ot";
+    /// The game's file, with LF line ends like the other fixtures.
+    const CHYME_RETURN_TEXT: &str = "version 3\nextends \"Metadata/MiscellaneousObjects/AreaTransition\"\n\nPositioned\n{\n\tobject_size = 7\n\tblocking = true\n}\n\nBaseEvents\n{\n\tserver_only = true\n}\n\nAnimated\n{\n\tanimated_object = \"Metadata/Terrain/Doodads/Leagues/Delirium/ColourVariants/Red/Shards01.ao\"\n\tserialise_animation_progress = true\n}\n\nInteractionAction {}\n\nStateMachine\n{\n\tdefine_shared_state = \"visible;\"\n}\n\nMinimapIcon\n{\n\ticon = \"DeliriumShardRedActive\"\n}\n\nPreload {}\n\n\n\nclient\n{\n\tStateMachine\n\t{\n\t\ton_state_visible_0 =\n\t\t{\n\t\t\tDisableRendering();\n\t\t\tDisableTargetable();\n\t\t\tPlayAnimation( off );\n\t\t\tSetLightState( Light_OFF );\n\t\t}\n\n\t\tcreate_state_visible_0 =\n\t\t{\n\t\t\tDisableRendering();\n\t\t\tDisableTargetable();\n\t\t\tPlayAnimation( off );\n\t\t\tSetLightState( Light_OFF );\n\t\t}\n\n\t\ton_state_visible_1 =\n\t\t{\n\t\t\tEnableRendering();\n\t\t\tEnableTargetable();\n\t\t\tSetLightState( Light_ON, 1.0 );\n\t\t}\n\n\t\tcreate_state_visible_1 =\n\t\t{\n\t\t\tEnableRendering();\n\t\t\tEnableTargetable();\n\t\t\tSetLightState( Light_ON );\n\t\t}\n\t\ton_or_create_state_visible_2 = { EnableTargetable(); }\n\t}\n\n\tFunctions\n\t{\n\t\ttargetable = { EnableTargetable(); }\n\n\t\tnon_targetable =\n\t\t{\n\t\t\tDisableTargetable();\n\t\t\tDisableRendering();\n\t\t}\n\t}\n\n\tTargetable {}\n\n\tRender {}\n}";
+
+    #[test]
+    fn the_chyme_return_portal_marker_follows_its_rendering() {
+        let area = "metadata/miscellaneousobjects/areatransition.ot";
+        let area_text = "version 3\nextends \"nothing\"\n\nBaseEvents\n{\n}\n\nMinimapIcon\n{\n\ticon = 18\n}\n";
+        let files = [(area, area_text), (CHYME_RETURN, CHYME_RETURN_TEXT)];
+        let others: Vec<ObjectKind> = ObjectKind::ALL
+            .into_iter()
+            .filter(|kind| *kind != ObjectKind::Exits)
+            .collect();
+        assert!(!plan_for(&files, &others, &ObjectIconStyle::DEFAULT).targets(CHYME_RETURN));
+
+        let plan = plan_for(&files, &[ObjectKind::Exits], &ObjectIconStyle::DEFAULT);
+        let out = patched(&plan, CHYME_RETURN, CHYME_RETURN_TEXT);
+        let hide = "this.tps_obj_seen = 1; this.tps_obj_vis = 0; Call( tps_obj_sync );";
+        let show = "this.tps_obj_seen = 1; this.tps_obj_vis = 1; Call( tps_obj_sync );";
+        for (name, code) in [
+            ("on_state_visible_0", hide),
+            ("create_state_visible_0", hide),
+            ("on_state_visible_1", show),
+            ("create_state_visible_1", show),
+            ("non_targetable", hide),
+        ] {
+            assert!(
+                collapsed(handler(&out, name)).starts_with(&format!("{name} = {{ {code} ")),
+                "{name}"
+            );
+        }
+        assert_eq!(out.matches("tps_obj_seen = 1;").count(), 5, "{out}");
+        let out = collapsed(&out);
+        assert!(
+            out.contains("on_or_create_state_visible_2 = { EnableTargetable(); }"),
+            "{out}"
+        );
+        assert!(
+            out.contains(&format!(
+                "Functions {{ targetable = {{ EnableTargetable(); }} non_targetable = {{ {hide} DisableTargetable(); DisableRendering(); }} }}"
+            )),
+            "{out}"
+        );
+        assert!(
+            out.contains("IfExists( this.tps_obj_seen, {}, () { this.tps_obj_vis = 1; } );"),
+            "{out}"
+        );
+        assert!(balanced(&out));
+    }
+
+    const SIMULACRUM_ELITE: &str =
+        "metadata/terrain/gallows/leagues/delirium/objects/simulacrumescalationshardelite.ot";
+    /// The game's file with LF line ends, without its description and label, with one art choice.
+    const SIMULACRUM_ELITE_TEXT: &str = "version 3\nextends \"nothing\"\n\nPositioned {}\n\nBaseEvents\n{\n\tserver_only = true\n}\n\nAnimated\n{\n\tanimated_object = \"Metadata/Effects/misc/blank.ao\"\n}\n\nInteractionAction {}\n\nStateMachine\n{\n\tdefine_shared_state =\n\t\"\n\t\tvisible;\n\t\tdetonate;\n\t\"\n}\n\nMinimapIcon\n{\n\ticon = \"DeliriumShardPurpleActive\"\n}\n\nPreload {}\n\n\n\nclient\n{\n\tPositioned\n\t{\n\t\ton_initial_position_set = { HideMinimapIcon(); }\n\t}\n\n\tTargetable {}\n\n\tStateMachine\n\t{\n\t\ton_or_create_state_visible_0 = { DisableTargetable(); }\n\n\t\ton_state_visible_1 =\n\t\t{\n\t\t\tEnableRendering();\n\t\t\tShowMinimapIcon();\n\t\t\tCall( choose_ao );\n\t\t\tmy_shard_visual.PlayAnimationAtSpeed( emerge_01, 2.0 );\n\t\t\tmy_shard_visual.QueueAnimation( idle_01 );\n\t\t\tEnableTargetable();\n\t\t}\n\n\t\tcreate_state_visible_1 =\n\t\t{\n\t\t\tEnableRendering();\n\t\t\tIfState( detonate, 0, ()\n\t\t\t{\n\t\t\t\tIfExists( my_shard_visual, (){}, (){ Call( choose_ao ); } );\n\t\t\t\tmy_shard_visual.PlayAnimation( idle_01 );\n\t\t\t\tEnableTargetable();\n\t\t\t}, (){} );\n\t\t}\n\n\t\ton_state_detonate_1 =\n\t\t{\n\t\t\tmy_shard_visual.PlayAnimation( shatter_01 );\n\t\t\tDisableTargetable();\n\t\t\tHideMinimapIcon();\n\t\t}\n\n\t\ton_state_detonate_2 =\n\t\t{\n\t\t\tmy_shard_visual.PlayAnimation( drop_01 );\n\t\t\tDisableTargetable();\n\t\t\tHideMinimapIcon();\n\t\t}\n\n\t\tcreate_state_detonate_2 =\n\t\t{\n\t\t\tmy_shard_visual.PlayAnimation( off );\n\t\t\tDisableTargetable();\n\t\t\tHideMinimapIcon();\n\t\t}\n\t}\n\n\tFunctions\n\t{\n\t\tchoose_ao =\n\t\t{\n\t\t\tDoRandom( (){ this.my_shard_visual = AddAttached( 'Metadata/Terrain/Doodads/Leagues/Delirium/ColourVariants/Purple/SimulacrumShards01.ao', <root>, 0.35 ); } );\n\t\t}\n\t}\n}";
+
+    #[test]
+    fn simulacrum_shards_copy_their_own_icon_calls() {
+        let files = [(SIMULACRUM_ELITE, SIMULACRUM_ELITE_TEXT)];
+        let others: Vec<ObjectKind> = ObjectKind::ALL
+            .into_iter()
+            .filter(|kind| *kind != ObjectKind::Delirium)
+            .collect();
+        assert!(!plan_for(&files, &others, &ObjectIconStyle::DEFAULT).targets(SIMULACRUM_ELITE));
+
+        let plan = plan_for(&files, &[ObjectKind::Delirium], &ObjectIconStyle::DEFAULT);
+        let out = patched(&plan, SIMULACRUM_ELITE, SIMULACRUM_ELITE_TEXT);
+        assert!(out.contains("this.tps_obj.SetMinimapIcon( LootFilterSmallWhitePentagon )"));
+        assert!(
+            handler(&out, "on_construction_complete")
+                .contains("IfExists( this.tps_obj_seen, {}, () { this.tps_obj_vis = 0; } );")
+        );
+        let hide =
+            "HideMinimapIcon(); this.tps_obj_seen = 1; this.tps_obj_vis = 0; Call( tps_obj_sync );";
+        let show =
+            "ShowMinimapIcon(); this.tps_obj_seen = 1; this.tps_obj_vis = 1; Call( tps_obj_sync );";
+        assert!(handler(&out, "on_initial_position_set").contains(hide));
+        assert!(handler(&out, "on_state_visible_1").contains(show));
+        for name in [
+            "on_state_detonate_1",
+            "on_state_detonate_2",
+            "create_state_detonate_2",
+        ] {
+            assert!(handler(&out, name).contains(hide), "{name}");
+        }
+        let created_visible = "IfState( detonate, 0, () { this.tps_obj_seen = 1; this.tps_obj_vis = 1; Call( tps_obj_sync ); }, () { this.tps_obj_seen = 1; this.tps_obj_vis = 0; Call( tps_obj_sync ); } );";
+        let created = handler(&out, "create_state_visible_1");
+        assert!(created.contains(created_visible), "{created}");
+        assert!(created.contains("EnableRendering();"), "{created}");
+        assert!(!out.contains("create_state_detonate_1"));
+        assert_eq!(out.matches("tps_obj_seen = 1;").count(), 7, "{out}");
+        assert_eq!(out.matches("Functions").count(), 1, "{out}");
+        let functions = block(&out, "Functions");
+        assert!(functions.contains("choose_ao ="), "{functions}");
+        assert!(functions.contains("tps_obj_sync ="), "{functions}");
+        assert_syncs(&out);
+        assert_cleans_up(&out);
+        assert!(balanced(&out));
+    }
+
+    #[test]
+    fn default_markers_differ_in_color_or_shape() {
+        use super::super::monster_icons::{MonsterIconStyle, Rarity};
+        let looks: Vec<(IconColor, IconShape)> = ObjectKind::ALL
+            .into_iter()
+            .map(|kind| ObjectIconStyle::DEFAULT.get(kind))
+            .chain(
+                Rarity::ALL
+                    .into_iter()
+                    .map(|rarity| MonsterIconStyle::DEFAULT.get(rarity)),
+            )
+            .map(|marker| (marker.color, marker.shape))
+            .collect();
+        let unique: HashSet<_> = looks.iter().collect();
+        assert_eq!(unique.len(), looks.len(), "{looks:?}");
     }
 
     #[test]

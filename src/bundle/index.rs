@@ -194,6 +194,11 @@ impl BundleIndex {
         index
     }
 
+    /// Bundle names and records only, from the packed `_.index.bin` bytes.
+    pub fn from_packed_records(packed: &[u8]) -> Result<Self> {
+        Self::parse_records(decompress_bundle(packed)?)
+    }
+
     pub fn parse(raw_decompressed: Vec<u8>) -> Result<Self> {
         let mut index = Self::parse_records(raw_decompressed)?;
         index.paths = index.build_paths()?;
@@ -382,6 +387,10 @@ impl BundleIndex {
 
     pub fn packed_bytes(&self) -> Result<Vec<u8>> {
         pack_uncompressed_bundle(&self.raw_decompressed)
+    }
+
+    pub fn bundle_names(&self) -> impl Iterator<Item = &str> {
+        self.bundles.iter().map(|bundle| bundle.name.as_str())
     }
 
     pub fn has_bundle_prefix(&self, prefix: &str) -> bool {

@@ -799,15 +799,21 @@ impl GuiApp {
                     Err(_) => self.status = None,
                 }
                 match result {
-                    Ok(report) => self.set_message(
-                        format!(
+                    Ok(report) => {
+                        let applied = format!(
                             "Applied {} file(s). Touched {} bundle/index file(s). Backup: {}",
                             report.changed_files,
                             report.touched_paths.len(),
                             display_path(&report.backup_path)
-                        ),
-                        MessageKind::Success,
-                    ),
+                        );
+                        // The footer shows one cut line, so the note goes first.
+                        match report.gears_note {
+                            Some(note) => {
+                                self.set_message(format!("{note} {applied}"), MessageKind::Info);
+                            }
+                            None => self.set_message(applied, MessageKind::Success),
+                        }
+                    }
                     Err(err) => self.set_message(err, MessageKind::Error),
                 }
             }
@@ -1890,6 +1896,34 @@ mod tests {
     }
 
     #[test]
+    fn apply_message_starts_with_the_gears_note() {
+        let mut app = GuiApp::default();
+        let (tx, rx) = mpsc::channel();
+        let report = ApplyReport {
+            game_dir: PathBuf::from("game"),
+            changed_files: 2,
+            touched_paths: Vec::new(),
+            backup_path: PathBuf::from("poe2.bak"),
+            gears_note: Some("Gears note."),
+        };
+        tx.send(TaskResult::Apply {
+            result: Ok(report),
+            status: Ok(patched_status(PathBuf::from("game"))),
+        })
+        .unwrap();
+        app.task = Some(rx);
+
+        app.poll_task(&egui::Context::default());
+
+        assert!(
+            app.message.starts_with("Gears note. Applied 2 file(s)."),
+            "{}",
+            app.message
+        );
+        assert!(matches!(app.message_kind, MessageKind::Info));
+    }
+
+    #[test]
     fn failed_autodetect_clears_stale_status_and_preserves_textbox() {
         let mut app = GuiApp {
             game_dir_input: "deleted-install".to_string(),
@@ -2409,6 +2443,42 @@ mod tests {
         let request = GuiApp::from_prefs(loaded).patch_request().unwrap();
         assert_eq!(request.params.monster_icons, prefs.monster_icons);
         assert_eq!(request.params.object_icons, prefs.object_icons);
+    }
+
+    #[test]
+    fn prefs_saved_before_supply_chests_load_the_default_supply_marker() {
+        let mut prefs = GuiPrefs {
+            selected_patches: vec!["object-icons".to_string()],
+            ..GuiPrefs::default()
+        };
+        prefs.object_icons.ritual = MarkerIcon {
+            size: IconSize::Medium,
+            color: IconColor::Green,
+            shape: IconShape::Kite,
+        };
+        let mut storage = TestStorage::default();
+        eframe::set_value(&mut storage, PREFS_KEY, &prefs);
+        let saved = storage.values.get_mut(PREFS_KEY).unwrap();
+        let supplies = "supplies:(size:Small,color:Green,shape:Square),";
+        assert!(saved.contains(supplies), "{saved}");
+        *saved = saved.replace(supplies, "");
+
+        let loaded = eframe::get_value::<GuiPrefs>(&storage, PREFS_KEY).unwrap();
+        let request = GuiApp::from_prefs(loaded).patch_request().unwrap();
+        assert_eq!(
+            request.params.object_icons.supplies,
+            ObjectIconStyle::DEFAULT.supplies
+        );
+        assert_eq!(
+            request.params.object_icons.ritual,
+            prefs.object_icons.ritual
+        );
+        assert!(
+            request
+                .params
+                .options
+                .enabled(PatchId::ObjectIcons, "supplies")
+        );
     }
 
     #[test]

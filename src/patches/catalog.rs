@@ -21,6 +21,7 @@ pub enum PatchId {
     Effects,
     Particles,
     Delirium,
+    Corpses,
     MtxSoft,
     DisableSounds,
     SkillSounds,
@@ -30,6 +31,7 @@ pub enum PatchId {
     MonsterHpBar,
     MonsterIcons,
     ObjectIcons,
+    LoadingScreen,
 }
 
 #[derive(Debug, Clone)]
@@ -82,11 +84,17 @@ impl PatchOptions {
         Self(BTreeMap::new())
     }
 
+    /// Matches `option_id` without building it, as the GUI asks once per checkbox per frame.
     pub fn enabled(&self, patch: PatchId, key: &str) -> bool {
+        let label = patch_label(patch);
         self.0
-            .get(&option_id(patch, key))
-            .copied()
-            .unwrap_or_else(|| option_default(patch, key))
+            .iter()
+            .find(|(id, _)| {
+                id.strip_prefix(label)
+                    .and_then(|rest| rest.strip_prefix('.'))
+                    == Some(key)
+            })
+            .map_or_else(|| option_default(patch, key), |(_, &enabled)| enabled)
     }
 
     pub fn set(&mut self, patch: PatchId, key: &str, enabled: bool) {
@@ -218,6 +226,12 @@ pub fn all_patches() -> &'static [PatchInfo] {
             description: "Remove the Delirium fog and its props.",
         },
         PatchInfo {
+            id: PatchId::Corpses,
+            name: "corpses",
+            title: "Remove corpses",
+            description: "Monster bodies vanish when they die. Unique monsters and minions keep their bodies. Leave it off if you aim corpse skills.",
+        },
+        PatchInfo {
             id: PatchId::MtxSoft,
             name: "mtx-soft",
             title: "Remove MTX effects",
@@ -270,6 +284,12 @@ pub fn all_patches() -> &'static [PatchInfo] {
             name: "object-icons",
             title: "Mark objects on the minimap",
             description: "Only objects within the minimap's range.",
+        },
+        PatchInfo {
+            id: PatchId::LoadingScreen,
+            name: "loading-screen",
+            title: "Hide loading screen art",
+            description: "Hide the area picture on loading screens. Loading is not faster.",
         },
     ]
 }
@@ -403,6 +423,7 @@ const OBJECT_ICON_OPTIONS: &[PatchOption] = &[
         "Ritual",
         "Ritual altars, until the ritual is done.",
     ),
+    on("supplies", "Supply chests", "Supply chests, until opened."),
     on(
         "quest",
         "Quest objects",
@@ -418,6 +439,30 @@ const MTX_OPTIONS: &[PatchOption] = &[PatchOption {
     extra: true,
 }];
 
+const LOADING_SCREEN_OPTIONS: &[PatchOption] = &[
+    PatchOption {
+        key: "tip",
+        label: "Tip",
+        description: "Also hide the gameplay tip.",
+        default: false,
+        extra: true,
+    },
+    PatchOption {
+        key: "area_name",
+        label: "Area name",
+        description: "Also hide the area name.",
+        default: false,
+        extra: true,
+    },
+    PatchOption {
+        key: "gears",
+        label: "Gears",
+        description: "Also hide the spinning gears. With all three checked, the screen stays fully black while loading.",
+        default: false,
+        extra: true,
+    },
+];
+
 pub fn patch_options(id: PatchId) -> &'static [PatchOption] {
     match id {
         PatchId::Atmosphere => ATMOSPHERE_OPTIONS,
@@ -427,6 +472,7 @@ pub fn patch_options(id: PatchId) -> &'static [PatchOption] {
         PatchId::MtxSoft => MTX_OPTIONS,
         PatchId::MonsterIcons => MONSTER_ICON_OPTIONS,
         PatchId::ObjectIcons => OBJECT_ICON_OPTIONS,
+        PatchId::LoadingScreen => LOADING_SCREEN_OPTIONS,
         _ => &[],
     }
 }
@@ -628,6 +674,40 @@ mod tests {
     }
 
     #[test]
+    fn saved_option_keys_still_load() {
+        let saved = PatchOptions(BTreeMap::from([
+            ("atmosphere.fog".to_string(), false),
+            ("loading-screen.tip".to_string(), true),
+            ("object-icons.supplies".to_string(), false),
+            ("light.player_light_x".to_string(), false),
+            ("lightx.player_light".to_string(), false),
+            ("light".to_string(), false),
+            ("atmosphere.bloom".to_string(), false),
+        ]));
+        assert!(!saved.enabled(PatchId::Atmosphere, "fog"));
+        assert!(saved.enabled(PatchId::Atmosphere, "rain"));
+        assert!(saved.enabled(PatchId::LoadingScreen, "tip"));
+        assert!(!saved.enabled(PatchId::LoadingScreen, "area_name"));
+        assert!(!saved.enabled(PatchId::ObjectIcons, "supplies"));
+        assert!(saved.enabled(PatchId::Light, "player_light"));
+        assert!(saved.enabled(PatchId::PostProcess, "bloom"));
+
+        let mut options = PatchOptions::new();
+        options.set(PatchId::LoadingScreen, "tip", true);
+        options.set(PatchId::ObjectIcons, "supplies", false);
+        options.set(PatchId::Atmosphere, "fog", false);
+        let keys: Vec<&str> = options.0.keys().map(String::as_str).collect();
+        assert_eq!(
+            keys,
+            [
+                "atmosphere.fog",
+                "loading-screen.tip",
+                "object-icons.supplies"
+            ]
+        );
+    }
+
+    #[test]
     fn any_enabled_is_false_only_when_every_option_is_off() {
         let mut options = PatchOptions::new();
         assert!(options.any_enabled(PatchId::Camera));
@@ -637,6 +717,34 @@ mod tests {
         assert!(!options.any_enabled(PatchId::PostProcess));
         assert!(options.any_enabled(PatchId::Light));
         assert!(options.any_enabled(PatchId::MtxSoft));
+    }
+
+    #[test]
+    fn no_preset_removes_corpses() {
+        assert!(patch_options(PatchId::Corpses).is_empty());
+        assert!(
+            all_profiles()
+                .iter()
+                .all(|profile| !profile.patches.contains(&PatchId::Corpses))
+        );
+    }
+
+    #[test]
+    fn loading_screen_switches_are_extras_and_no_preset_includes_it() {
+        let switches = patch_options(PatchId::LoadingScreen);
+        let keys: Vec<&str> = switches.iter().map(|option| option.key).collect();
+        assert_eq!(keys, ["tip", "area_name", "gears"]);
+        assert!(
+            switches
+                .iter()
+                .all(|option| option.extra && !option.default)
+        );
+        assert!(PatchOptions::new().any_enabled(PatchId::LoadingScreen));
+        assert!(
+            all_profiles()
+                .iter()
+                .all(|profile| !profile.patches.contains(&PatchId::LoadingScreen))
+        );
     }
 
     #[test]

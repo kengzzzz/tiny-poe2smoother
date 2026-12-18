@@ -41,3 +41,6 @@ pub use object_icons::{ObjectIconStyle, ObjectKind};
 pub use other_effects::{OtherEffectCatalogEntry, build_other_effect_catalog};
 pub(crate) use text::decode_utf16;
 pub use transform::audit_transform;
+
+#[cfg(test)]
+pub(crate) use transform::tests as transform_tests;

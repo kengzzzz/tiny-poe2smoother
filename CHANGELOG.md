@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.11.0 - 2026-12-18
+
+### Changes
+- New in Items and UI: "Hide loading screen art". Loading screens show black in place of the area picture. Check Tip, Area name, or Gears to hide the tip, the area name, or the spinning gears too. With all three checked, the screen stays fully black while loading. Loading takes as long as before.
+- New in See clearly: "Remove corpses". Dead monsters vanish right after they die and show again if they get back up. Unique monsters and minions keep their bodies.
+- "Mark objects on the minimap" can now mark the supply chests of the Conquerors of Wraeclast league. They have their own Supply chests option, separate from Strongboxes. It starts checked, so if you use object markers, supply chests get one the next time you click Apply. The marker goes away once the chest is opened.
+- To change settings, change them and click Apply. You no longer need to click Restore first.
+
+### Fixes
+- Mark objects on the minimap: more exits and portals get a marker, along with a waypoint, a Breach stabiliser and the shards in the Simulacrum that had none. The return portal in the Seething Chyme gets its marker only once the portal appears.
+- The app now notices when another tool changed the game files and shows how to repair them. Before, it could show the wrong status, and Restore could bring back outdated game files.
+- Standalone client: patches now stay applied when the game starts. On game version 1.0 the launcher undid them.
+- Standalone client: when a game update removes part of a patch, the app now says so and shows how to fix it.
+
 ## 0.10.0 - 2026-12-15
 
 ### Changes
