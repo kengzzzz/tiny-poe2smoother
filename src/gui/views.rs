@@ -674,6 +674,8 @@ const fn object_icon_label(kind: ObjectKind) -> &'static str {
     }
 }
 
+const GEARS_STEAM_ONLY: &str = "Steam install only.";
+
 fn sub_option_checkbox(
     app: &mut GuiApp,
     ui: &mut egui::Ui,
@@ -681,7 +683,13 @@ fn sub_option_checkbox(
     option: &PatchOption,
 ) {
     let patch = setting.patch;
-    let mut enabled = app.options.enabled(patch, option.key);
+    let steam_only = patch == PatchId::LoadingScreen
+        && option.key == "gears"
+        && app
+            .status
+            .as_ref()
+            .is_some_and(|status| status.install_layout == InstallLayout::ContentGgpk);
+    let mut enabled = !steam_only && app.options.enabled(patch, option.key);
     let label = egui::RichText::new(option.label)
         .size(12.5)
         .color(palette::TEXT_SOFT);
@@ -689,7 +697,15 @@ fn sub_option_checkbox(
         .preset_change
         .as_ref()
         .is_some_and(|change| change.changes.options_on.contains(&(patch, option.key)));
-    let response = widgets::marked_checkbox(ui, &mut enabled, label, option.description, marked);
+    let response = if steam_only {
+        ui.add_enabled_ui(false, |ui| {
+            widgets::marked_checkbox(ui, &mut enabled, label, option.description, marked)
+        })
+        .inner
+        .on_disabled_hover_text(GEARS_STEAM_ONLY)
+    } else {
+        widgets::marked_checkbox(ui, &mut enabled, label, option.description, marked)
+    };
     if response.changed() {
         setting.set_option(
             option.key,

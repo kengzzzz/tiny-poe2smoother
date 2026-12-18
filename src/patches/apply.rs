@@ -14,6 +14,7 @@ use super::targeting::{
 };
 use super::transform::{TransformCtx, gears_unsupported, transform};
 use crate::bundle::{BundleFile, BundleIndex, BundleStore};
+use crate::install::InstallLayout;
 use anyhow::{Result, anyhow};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -85,7 +86,8 @@ pub fn compute_patch_set(
         effects: effects_filter.as_ref(),
         objects: objects.as_ref(),
         monsters: monsters.as_ref(),
-        gears: params.options.enabled(PatchId::LoadingScreen, "gears"),
+        gears: store.layout == InstallLayout::LooseBundles
+            && params.options.enabled(PatchId::LoadingScreen, "gears"),
     };
     let candidates = collect_patch_targets(index, &patches, targets)?;
     let candidates = dedup_candidates(candidates);

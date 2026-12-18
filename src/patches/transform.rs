@@ -720,7 +720,7 @@ fn stats_block_body_start(lines: &[String]) -> Option<usize> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -1210,7 +1210,7 @@ SoundEvents {}\r\n}";
         assert_eq!(untouched, bare);
     }
 
-    const AREA_LOADING_SCREEN: &str = "\r\n<DEFINITIONS>\r\n\r\nbegin Frame\r\n\tbackground_colour = Colours.Black;\r\nend\r\n\r\nbegin Picture\r\n\tid = loading_screen_area_image;\r\n\tfloat = center;\r\nend\r\n\r\nbegin Label\r\n\tid = loading_screen_tip_label;\r\n\tfont = Fonts.Large;\r\nend\r\n\r\nbegin Label\r\n\tid = loading_screen_area_name;\r\n\tfont_size = 60;\r\nend\r\n";
+    pub(crate) const AREA_LOADING_SCREEN: &str = "\r\n<DEFINITIONS>\r\n\r\nbegin Frame\r\n\tbackground_colour = Colours.Black;\r\nend\r\n\r\nbegin Picture\r\n\tid = loading_screen_area_image;\r\n\tfloat = center;\r\nend\r\n\r\nbegin Label\r\n\tid = loading_screen_tip_label;\r\n\tfont = Fonts.Large;\r\nend\r\n\r\nbegin Label\r\n\tid = loading_screen_area_name;\r\n\tfont_size = 60;\r\nend\r\n";
     const ART: &str = "loading_screen_area_image";
     const TIP: &str = "loading_screen_tip_label";
     const AREA_NAME: &str = "loading_screen_area_name";
@@ -1397,7 +1397,7 @@ SoundEvents {}\r\n}";
     }
 
     /// 8x8 with 4 mips, so 4, 1, 1 and 1 blocks.
-    fn gear_dds() -> Vec<u8> {
+    pub(crate) fn gear_dds() -> Vec<u8> {
         let mut bytes = vec![0; 148];
         bytes[..4].copy_from_slice(b"DDS ");
         bytes[84..88].copy_from_slice(b"DX10");
@@ -1421,7 +1421,7 @@ SoundEvents {}\r\n}";
     }
 
     /// Prefix for the texture above, then its last 3 mips (4x4, 2x2, 1x1) as RGBA.
-    fn gear_header() -> Vec<u8> {
+    pub(crate) fn gear_header() -> Vec<u8> {
         let mut bytes = vec![0; 28 + 128];
         bytes[28..32].copy_from_slice(b"DDS ");
         let prefix = [3, 8, 8, 4, 213, 212, 260];

@@ -799,15 +799,21 @@ impl GuiApp {
                     Err(_) => self.status = None,
                 }
                 match result {
-                    Ok(report) => self.set_message(
-                        format!(
+                    Ok(report) => {
+                        let applied = format!(
                             "Applied {} file(s). Touched {} bundle/index file(s). Backup: {}",
                             report.changed_files,
                             report.touched_paths.len(),
                             display_path(&report.backup_path)
-                        ),
-                        MessageKind::Success,
-                    ),
+                        );
+                        // The footer shows one cut line, so the note goes first.
+                        match report.gears_note {
+                            Some(note) => {
+                                self.set_message(format!("{note} {applied}"), MessageKind::Info);
+                            }
+                            None => self.set_message(applied, MessageKind::Success),
+                        }
+                    }
                     Err(err) => self.set_message(err, MessageKind::Error),
                 }
             }
@@ -1887,6 +1893,34 @@ mod tests {
             app.status.unwrap().game_dir,
             PathBuf::from("detected-steam-install")
         );
+    }
+
+    #[test]
+    fn apply_message_starts_with_the_gears_note() {
+        let mut app = GuiApp::default();
+        let (tx, rx) = mpsc::channel();
+        let report = ApplyReport {
+            game_dir: PathBuf::from("game"),
+            changed_files: 2,
+            touched_paths: Vec::new(),
+            backup_path: PathBuf::from("poe2.bak"),
+            gears_note: Some("Gears note."),
+        };
+        tx.send(TaskResult::Apply {
+            result: Ok(report),
+            status: Ok(patched_status(PathBuf::from("game"))),
+        })
+        .unwrap();
+        app.task = Some(rx);
+
+        app.poll_task(&egui::Context::default());
+
+        assert!(
+            app.message.starts_with("Gears note. Applied 2 file(s)."),
+            "{}",
+            app.message
+        );
+        assert!(matches!(app.message_kind, MessageKind::Info));
     }
 
     #[test]

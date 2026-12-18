@@ -1140,3 +1140,64 @@ fn frames_keep_coming_until_the_window_is_fitted() {
         assert!(fitted || repaint, "frame {index} asked for no next frame");
     }
 }
+
+#[test]
+fn gears_is_disabled_on_the_standalone_install() {
+    let gears = tiny_poe2smoother::patches::patch_options(PatchId::LoadingScreen)
+        .iter()
+        .find(|option| option.key == "gears")
+        .expect("gears option");
+    for (layout, steam_only) in [
+        (InstallLayout::ContentGgpk, true),
+        (InstallLayout::LooseBundles, false),
+    ] {
+        let mut app = GuiApp {
+            active_group: GROUPS
+                .iter()
+                .position(|group| group.key == "items-ui")
+                .expect("items group"),
+            ..app()
+        };
+        app.selected_patches.insert(PatchId::LoadingScreen);
+        app.options.set(PatchId::LoadingScreen, "gears", true);
+        app.status.as_mut().unwrap().install_layout = layout;
+        let mut harness = harness(app, DEFAULT);
+        let (tip, area, gears_rect) = (
+            rect(&harness, "Tip"),
+            rect(&harness, "Area name"),
+            rect(&harness, "Gears"),
+        );
+        assert!(
+            same(gears_rect.left() - area.right(), area.left() - tip.right())
+                && same(gears_rect.top(), tip.top()),
+            "{layout:?}: {tip:?} {area:?} {gears_rect:?}"
+        );
+        assert!(!harness.get_by_label("Tip").accesskit_node().is_disabled());
+        assert_eq!(
+            harness.get_by_label("Gears").accesskit_node().is_disabled(),
+            steam_only,
+            "{layout:?}"
+        );
+        assert_eq!(
+            harness.get_by_label("Gears").accesskit_node().toggled(),
+            Some(if steam_only {
+                egui::accesskit::Toggled::False
+            } else {
+                egui::accesskit::Toggled::True
+            }),
+            "{layout:?}"
+        );
+        harness.get_by_label("Gears").hover();
+        harness.run_steps(40);
+        assert_eq!(
+            harness.query_by_label("Steam install only.").is_some(),
+            steam_only,
+            "{layout:?}"
+        );
+        assert_eq!(
+            harness.query_by_label(gears.description).is_some(),
+            !steam_only,
+            "{layout:?}"
+        );
+    }
+}

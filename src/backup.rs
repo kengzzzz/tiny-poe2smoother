@@ -245,6 +245,32 @@ pub(crate) fn remove_generated_bundles(game_dir: &Path) -> Result<()> {
     }
 }
 
+const LOADING_VIDEO: &str = "Art/Videos/Loading.bk2";
+const HIDDEN_LOADING_VIDEO: &str = "Art/Videos/Loading.bk2.tps-off";
+
+/// The renamed file is the only copy of the video, so no backup entry holds it.
+pub(crate) fn hide_loading_video(game_dir: &Path) -> std::io::Result<()> {
+    fs::rename(
+        game_dir.join(LOADING_VIDEO),
+        game_dir.join(HIDDEN_LOADING_VIDEO),
+    )
+}
+
+pub(crate) fn show_loading_video(game_dir: &Path) -> Result<()> {
+    let video = game_dir.join(LOADING_VIDEO);
+    let hidden = game_dir.join(HIDDEN_LOADING_VIDEO);
+    // A Steam verify or update puts the video back, which makes our copy the stale one.
+    if fs::metadata(&video).is_ok_and(|meta| meta.is_file() && meta.len() > 0) {
+        let _ = fs::remove_file(&hidden);
+        return Ok(());
+    }
+    match fs::rename(&hidden, &video) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(err).with_context(|| format!("failed to put back {}", video.display())),
+    }
+}
+
 fn is_ggpk_meta_path(path: &Path) -> bool {
     path == Path::new(GGPK_META_PATH)
 }
@@ -625,6 +651,84 @@ mod tests {
         assert_eq!(store.restore(&entries, &game, true).unwrap(), 1);
         assert!(!game.join("Bundles2/_.index.bin").exists());
         assert!(!game.join("Bundles2/TinyPoe2Smoother").exists());
+    }
+
+    fn write_video(game: &Path, name: &str, bytes: &[u8]) {
+        let dir = game.join("Art/Videos");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join(name), bytes).unwrap();
+    }
+
+    fn video_files(game: &Path) -> (Option<Vec<u8>>, Option<Vec<u8>>) {
+        (
+            fs::read(game.join(LOADING_VIDEO)).ok(),
+            fs::read(game.join(HIDDEN_LOADING_VIDEO)).ok(),
+        )
+    }
+
+    #[test]
+    fn loading_video_hides_and_shows_from_every_starting_state() {
+        let shown = |bytes: &[u8]| (Some(bytes.to_vec()), None);
+        let hidden = |bytes: &[u8]| (None, Some(bytes.to_vec()));
+        for (original, renamed, after_show, after_hide) in [
+            (Some(&b"video"[..]), None, shown(b"video"), hidden(b"video")),
+            (None, Some(&b"video"[..]), shown(b"video"), hidden(b"video")),
+            (
+                Some(&b"verified"[..]),
+                Some(&b"stale"[..]),
+                shown(b"verified"),
+                hidden(b"verified"),
+            ),
+            (
+                Some(&b""[..]),
+                Some(&b"video"[..]),
+                shown(b"video"),
+                hidden(b"video"),
+            ),
+            (None, None, (None, None), (None, None)),
+        ] {
+            let temp = tempfile::tempdir().unwrap();
+            let game = temp.path();
+            fs::create_dir_all(game.join("Art/Videos")).unwrap();
+            if let Some(bytes) = original {
+                write_video(game, "Loading.bk2", bytes);
+            }
+            if let Some(bytes) = renamed {
+                write_video(game, "Loading.bk2.tps-off", bytes);
+            }
+            let start = video_files(game);
+
+            show_loading_video(game).unwrap();
+            assert_eq!(video_files(game), after_show, "{start:?}");
+            show_loading_video(game).unwrap();
+            assert_eq!(video_files(game), after_show, "{start:?}");
+
+            let hide = hide_loading_video(game);
+            assert_eq!(video_files(game), after_hide, "{start:?}");
+            if after_show.0.is_none() {
+                assert_eq!(hide.unwrap_err().kind(), std::io::ErrorKind::NotFound);
+            } else {
+                hide.unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn hiding_the_video_replaces_a_stale_renamed_copy() {
+        let temp = tempfile::tempdir().unwrap();
+        write_video(temp.path(), "Loading.bk2", b"new");
+        write_video(temp.path(), "Loading.bk2.tps-off", b"old");
+
+        hide_loading_video(temp.path()).unwrap();
+
+        assert_eq!(video_files(temp.path()), (None, Some(b"new".to_vec())));
+    }
+
+    #[test]
+    fn showing_the_video_without_its_folder_does_nothing() {
+        let temp = tempfile::tempdir().unwrap();
+        show_loading_video(temp.path()).unwrap();
+        assert!(!temp.path().join("Art").exists());
     }
 
     #[test]
