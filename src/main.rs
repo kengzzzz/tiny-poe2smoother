@@ -2412,6 +2412,42 @@ mod tests {
     }
 
     #[test]
+    fn prefs_saved_before_supply_chests_load_the_default_supply_marker() {
+        let mut prefs = GuiPrefs {
+            selected_patches: vec!["object-icons".to_string()],
+            ..GuiPrefs::default()
+        };
+        prefs.object_icons.ritual = MarkerIcon {
+            size: IconSize::Medium,
+            color: IconColor::Green,
+            shape: IconShape::Kite,
+        };
+        let mut storage = TestStorage::default();
+        eframe::set_value(&mut storage, PREFS_KEY, &prefs);
+        let saved = storage.values.get_mut(PREFS_KEY).unwrap();
+        let supplies = "supplies:(size:Small,color:Green,shape:Square),";
+        assert!(saved.contains(supplies), "{saved}");
+        *saved = saved.replace(supplies, "");
+
+        let loaded = eframe::get_value::<GuiPrefs>(&storage, PREFS_KEY).unwrap();
+        let request = GuiApp::from_prefs(loaded).patch_request().unwrap();
+        assert_eq!(
+            request.params.object_icons.supplies,
+            ObjectIconStyle::DEFAULT.supplies
+        );
+        assert_eq!(
+            request.params.object_icons.ritual,
+            prefs.object_icons.ritual
+        );
+        assert!(
+            request
+                .params
+                .options
+                .enabled(PatchId::ObjectIcons, "supplies")
+        );
+    }
+
+    #[test]
     fn prefs_round_trip_kept_mtx_and_load_without_the_field() {
         let app = GuiApp::from_prefs(GuiPrefs {
             zoom: 2.4,

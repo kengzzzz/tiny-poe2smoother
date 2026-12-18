@@ -1,5 +1,7 @@
+use std::borrow::Cow;
+
 use eframe::egui;
-use tiny_poe2smoother::app::{AppStatus, PatchState, repair_hint};
+use tiny_poe2smoother::app::{AppStatus, PatchState, repair_steps};
 use tiny_poe2smoother::install::{InstallLayout, display_path, is_game_running};
 use tiny_poe2smoother::patches::{
     MinimapStyle, ObjectKind, PatchId, PatchOption, Rarity, all_profiles,
@@ -168,19 +170,26 @@ fn draw_install_row(app: &mut GuiApp, ui: &mut egui::Ui) {
 }
 
 /// Only the states that need the player to act get a notice.
-fn install_warning(status: &AppStatus) -> Option<(String, egui::Color32)> {
+fn install_warning(status: &AppStatus) -> Option<(Cow<'static, str>, egui::Color32)> {
     match status.patch_state {
         PatchState::Clean | PatchState::Patched => None,
         PatchState::StaleBackup => Some((
             "Not patched, but an old backup is left over. Apply replaces it and Restore removes it."
-                .to_string(),
+                .into(),
             palette::WARNING,
         )),
         PatchState::PatchedMissingBackup => Some((
-            format!(
-                "Patched, but the backup is missing. {}",
-                repair_hint(status.install_layout)
-            ),
+            match status.install_layout {
+                InstallLayout::LooseBundles => {
+                    "Patched, but the backup is missing. Verify the game files in Steam. \
+                     Then reopen this app."
+                }
+                InstallLayout::ContentGgpk => {
+                    "Patched, but the backup is missing. Run PackCheck.exe in the game folder. \
+                     Then start the launcher and let it finish. Close the game and reopen this app."
+                }
+            }
+            .into(),
             palette::ERROR,
         )),
         PatchState::OtherInstallBackup => Some((
@@ -190,7 +199,22 @@ fn install_warning(status: &AppStatus) -> Option<(String, egui::Color32)> {
                     .backup_owner
                     .as_deref()
                     .map_or_else(|| "another install".to_string(), display_path)
-            ),
+            )
+            .into(),
+            palette::WARNING,
+        )),
+        PatchState::ForeignEdit => Some((
+            match status.install_layout {
+                InstallLayout::LooseBundles => {
+                    "Another tool changed the game files. Verify the game files in Steam. \
+                     Then reopen this app."
+                }
+                InstallLayout::ContentGgpk => {
+                    "Another tool changed the game files. Run PackCheck.exe in the game folder. \
+                     Then start the launcher and let it finish. Close the game and reopen this app."
+                }
+            }
+            .into(),
             palette::WARNING,
         )),
     }
@@ -583,7 +607,11 @@ const OBJECT_LINES: [&[ObjectKind]; 5] = [
         ObjectKind::Abyss,
         ObjectKind::Expedition,
     ],
-    &[ObjectKind::Delirium, ObjectKind::Ritual],
+    &[
+        ObjectKind::Delirium,
+        ObjectKind::Ritual,
+        ObjectKind::Supplies,
+    ],
     &[ObjectKind::Quest],
 ];
 const OBJECT_CELL: f32 = 160.0;
@@ -641,6 +669,7 @@ const fn object_icon_label(kind: ObjectKind) -> &'static str {
         ObjectKind::Expedition => "Expedition icon",
         ObjectKind::Delirium => "Delirium icon",
         ObjectKind::Ritual => "Ritual icon",
+        ObjectKind::Supplies => "Supply chests icon",
         ObjectKind::Quest => "Quest objects icon",
     }
 }
@@ -901,10 +930,16 @@ fn draw_footer(app: &mut GuiApp, ui: &mut egui::Ui) {
             ui.horizontal(|ui| {
                 let busy = app.is_busy();
                 let found = app.status.is_some();
-                let patched = app
+                let missing_backup = app
                     .status
                     .as_ref()
-                    .is_some_and(|status| status.patch_state.is_currently_patched());
+                    .filter(|status| status.patch_state == PatchState::PatchedMissingBackup)
+                    .map(|status| status.install_layout);
+                let other_tool = app
+                    .status
+                    .as_ref()
+                    .filter(|status| status.patch_state == PatchState::ForeignEdit)
+                    .map(|status| repair_steps(status.install_layout));
                 let can_restore = app
                     .status
                     .as_ref()
@@ -918,15 +953,22 @@ fn draw_footer(app: &mut GuiApp, ui: &mut egui::Ui) {
                         .is_some_and(|status| status.patch_state == PatchState::OtherInstallBackup);
                     let apply = ui
                         .add_enabled(
-                            found && !patched && !other_install && !busy && !loading,
+                            found
+                                && missing_backup.is_none()
+                                && other_tool.is_none()
+                                && !other_install
+                                && !busy
+                                && !loading,
                             widgets::primary_button("Apply"),
                         )
                         .on_disabled_hover_text(if busy {
                             "Working…"
                         } else if !found {
                             "Pick the game folder first."
-                        } else if patched {
-                            "Restore first to apply a different selection."
+                        } else if let Some(layout) = missing_backup {
+                            repair_steps(layout)
+                        } else if let Some(hint) = other_tool {
+                            hint
                         } else if other_install {
                             "Restore the install that owns the backup first."
                         } else {
@@ -944,6 +986,8 @@ fn draw_footer(app: &mut GuiApp, ui: &mut egui::Ui) {
                     );
                     let restore = if can_restore && loading {
                         restore.on_disabled_hover_text("Loading game data…")
+                    } else if let Some(hint) = other_tool {
+                        restore.on_disabled_hover_text(hint)
                     } else {
                         restore
                     };
@@ -1103,7 +1147,16 @@ fn draw_apply_summary(app: &GuiApp, ui: &mut egui::Ui) {
     let total: usize = counts.iter().sum();
     ui.label(theme::heading_text(&apply_heading(total)));
     ui.add_space(6.0);
-    ui.label(egui::RichText::new("The game files are backed up first.").color(palette::TEXT_MUTED));
+    let note = if app
+        .status
+        .as_ref()
+        .is_some_and(|status| status.patch_state == PatchState::Patched)
+    {
+        "This replaces the current patch."
+    } else {
+        "The game files are backed up first."
+    };
+    ui.label(egui::RichText::new(note).color(palette::TEXT_MUTED));
     ui.add_space(12.0);
     egui::Frame::new()
         .fill(widgets::tinted(palette::BG_ELEVATED, 140))
@@ -1167,6 +1220,7 @@ fn patch_state_pill(state: PatchState) -> (&'static str, egui::Color32) {
         PatchState::StaleBackup => ("Old backup", palette::WARNING),
         PatchState::PatchedMissingBackup => ("Backup missing", palette::ERROR),
         PatchState::OtherInstallBackup => ("Other install", palette::WARNING),
+        PatchState::ForeignEdit => ("Other tool", palette::WARNING),
     }
 }
 

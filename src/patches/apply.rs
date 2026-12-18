@@ -3,17 +3,18 @@ use super::color_mods::ColorMatcher;
 use super::effect_dependencies::resolve_full_effect_dependencies;
 use super::effect_skills::EffectsFilter;
 use super::monster_effects::resolve_full_monster_effect_paths;
-use super::monster_icons::{MonsterPlan, plan_monster_icons, wants_monster_icons};
+use super::monster_icons::{MonsterPlan, MonsterScripts, plan_monster_scripts};
 use super::mtx_effects::kept_mtx_paths;
 use super::object_icons::{
     ObjectPlan, Templates, load_templates, plan_object_icons, wants_object_icons,
 };
 use super::targeting::{
-    effects_targets_path, exact_patch_targets, patch_applies_path, patch_targets_path,
+    effects_targets_path, exact_patch_targets, is_loading_screen_gear, patch_applies_path,
+    patch_targets_path,
 };
-use super::transform::{TransformCtx, transform};
+use super::transform::{TransformCtx, gears_unsupported, transform};
 use crate::bundle::{BundleFile, BundleIndex, BundleStore};
-use anyhow::{Result, bail};
+use anyhow::{Result, anyhow};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 pub fn compute_patch_set(
@@ -46,11 +47,11 @@ pub fn compute_patch_set(
         filter.protect_paths(dependencies);
     }
     let wants_objects = patches.contains(&PatchId::ObjectIcons);
-    let wants_monsters = patches.contains(&PatchId::MonsterIcons);
+    let wants_monsters =
+        patches.contains(&PatchId::MonsterIcons) || patches.contains(&PatchId::Corpses);
+    let scripts = MonsterScripts::selected(&patches, &params.options);
     let (objects, monsters) = {
-        let templates = if (wants_objects && wants_object_icons(&params.options))
-            || (wants_monsters && wants_monster_icons(&params.options))
-        {
+        let templates = if (wants_objects && wants_object_icons(&params.options)) || scripts.any() {
             load_templates(store, index)?
         } else {
             Templates::default()
@@ -65,7 +66,9 @@ pub fn compute_patch_set(
                     &params.object_icons,
                 )
             }),
-            wants_monsters.then(|| plan_monster_icons(&templates, &params.options)),
+            wants_monsters
+                .then(|| plan_monster_scripts(&templates, scripts))
+                .transpose()?,
         )
     };
     let ctx = TransformCtx {
@@ -82,9 +85,11 @@ pub fn compute_patch_set(
         effects: effects_filter.as_ref(),
         objects: objects.as_ref(),
         monsters: monsters.as_ref(),
+        gears: params.options.enabled(PatchId::LoadingScreen, "gears"),
     };
     let candidates = collect_patch_targets(index, &patches, targets)?;
     let candidates = dedup_candidates(candidates);
+    let passes = transform_passes(&patches);
 
     crate::timing!("bundle_read_transform");
     let files: Vec<BundleFile> = candidates.iter().map(|(_, file)| *file).collect();
@@ -92,7 +97,7 @@ pub fn compute_patch_set(
     let transformed = store.visit_files_batch(index, &files, |i, mut bytes| {
         let path = &candidates[i].0;
         let mut changed = false;
-        for &patch in &patches {
+        for &patch in &passes {
             if patch_applies_path(patch, path) {
                 let after = transform(patch, path, &bytes, ctx)?;
                 if after != bytes {
@@ -107,12 +112,23 @@ pub fn compute_patch_set(
     build_patch_set_from_transformed(index, &candidates, transformed)
 }
 
-/// Narrow broad patches to the files their settings pick.
+/// Both monster script patches share one transform, so it runs once per file.
+fn transform_passes(patches: &[PatchId]) -> Vec<PatchId> {
+    let both = patches.contains(&PatchId::MonsterIcons);
+    patches
+        .iter()
+        .copied()
+        .filter(|&patch| !(both && patch == PatchId::Corpses))
+        .collect()
+}
+
+/// Narrow patches to the files their settings pick.
 #[derive(Clone, Copy, Default)]
 struct Filters<'a> {
     effects: Option<&'a EffectsFilter>,
     objects: Option<&'a ObjectPlan>,
     monsters: Option<&'a MonsterPlan>,
+    gears: bool,
 }
 
 #[cfg(test)]
@@ -122,6 +138,16 @@ impl<'a> Filters<'a> {
             effects: Some(filter),
             objects: None,
             monsters: None,
+            gears: false,
+        }
+    }
+
+    const fn monsters(plan: &'a MonsterPlan) -> Self {
+        Self {
+            effects: None,
+            objects: None,
+            monsters: Some(plan),
+            gears: false,
         }
     }
 }
@@ -136,13 +162,14 @@ fn collect_patch_targets(
         effects,
         objects,
         monsters,
+        gears,
     } = filters;
     // Full folders are never read.
     let targets_path = |patch: PatchId, path: &str| match patch {
         PatchId::ObjectIcons => {
             patch_targets_path(patch, path) && objects.is_some_and(|plan| plan.targets(path))
         }
-        PatchId::MonsterIcons => {
+        PatchId::MonsterIcons | PatchId::Corpses => {
             patch_targets_path(patch, path) && monsters.is_some_and(|plan| plan.targets(path))
         }
         PatchId::Effects => effects_targets_path(path, effects),
@@ -151,6 +178,9 @@ fn collect_patch_targets(
                 && effects.is_none_or(|filter| {
                     filter.level_for(path) != super::effect_skills::EffectLevel::Full
                 })
+        }
+        PatchId::LoadingScreen => {
+            patch_targets_path(patch, path) && (gears || !is_loading_screen_gear(path))
         }
         _ => patch_targets_path(patch, path),
     };
@@ -167,12 +197,19 @@ fn collect_patch_targets(
             broad_patches.push(patch);
             continue;
         }
-        for path in exact_targets {
+        for path in exact_targets
+            .iter()
+            .filter(|path| targets_path(patch, path))
+        {
             if let Some(file) = index.file_by_path(path) {
                 targets
                     .entry(patch)
                     .or_default()
                     .push(((*path).to_string(), file));
+            } else if is_loading_screen_gear(path) {
+                return Err(gears_unsupported(path, "is missing"));
+            } else if patch == PatchId::LoadingScreen {
+                return Err(no_matching_files(patch));
             }
         }
     }
@@ -205,15 +242,19 @@ fn collect_patch_targets(
             if full_filter_removed_all_effects {
                 continue;
             }
-            bail!(
-                "patch '{}' has no matching files in this game version.\n\
-                 Verify game files or wait for a tiny-poe2smoother update",
-                patch_label(patch)
-            );
+            return Err(no_matching_files(patch));
         }
         candidates.extend(patch_targets);
     }
     Ok(candidates)
+}
+
+fn no_matching_files(patch: PatchId) -> anyhow::Error {
+    anyhow!(
+        "patch '{}' has no matching files in this game version.\n\
+         Verify game files or wait for a tiny-poe2smoother update",
+        patch_label(patch)
+    )
 }
 
 pub(crate) fn unique_patches(patches: &[PatchId]) -> Vec<PatchId> {
@@ -300,6 +341,7 @@ fn dedup_candidates(candidates: Vec<(String, BundleFile)>) -> Vec<(String, Bundl
 
 #[cfg(test)]
 mod tests {
+    use super::super::targeting::LOADING_SCREEN_GEARS;
     use super::*;
 
     #[test]
@@ -407,6 +449,60 @@ mod tests {
                 "metadata/materials/environment/worldmap/worldmap_fogofwar.fxgraph",
             ]
         );
+    }
+
+    #[test]
+    fn loading_screen_targets_its_gears_only_when_checked() {
+        const UI: &str = "metadata/ui/loadingstate/arealoadingscreen.ui";
+        let targets: Vec<&str> = std::iter::once(UI).chain(LOADING_SCREEN_GEARS).collect();
+        let all: Vec<(&str, &str, u32)> = targets.iter().map(|&path| (path, "ui", 12)).collect();
+        let index = BundleIndex::for_test_paths(&all);
+        let paths = |filters: Filters<'_>| -> Vec<String> {
+            collect_patch_targets(&index, &[PatchId::LoadingScreen], filters)
+                .unwrap()
+                .into_iter()
+                .map(|(path, _)| path)
+                .collect()
+        };
+        assert_eq!(paths(Filters::default()), [UI]);
+        let gears = Filters {
+            gears: true,
+            ..Filters::default()
+        };
+        assert_eq!(paths(gears), targets);
+
+        for missing in LOADING_SCREEN_GEARS {
+            let without: Vec<_> = all
+                .iter()
+                .copied()
+                .filter(|&(path, ..)| path != missing)
+                .collect();
+            let index = BundleIndex::for_test_paths(&without);
+            assert!(
+                collect_patch_targets(&index, &[PatchId::LoadingScreen], Filters::default())
+                    .is_ok()
+            );
+            let err = collect_patch_targets(&index, &[PatchId::LoadingScreen], gears)
+                .unwrap_err()
+                .to_string();
+            assert_eq!(
+                err,
+                format!(
+                    "{missing} is missing.\nThis game version is not supported yet. Turn off Gears in \"Hide loading screen art\" or wait for a tiny-poe2smoother update"
+                )
+            );
+        }
+
+        let index = BundleIndex::for_test_paths(&all[1..]);
+        for filters in [Filters::default(), gears] {
+            let err = collect_patch_targets(&index, &[PatchId::LoadingScreen], filters)
+                .unwrap_err()
+                .to_string();
+            assert!(
+                err.starts_with("patch 'loading-screen' has no matching files"),
+                "{err}"
+            );
+        }
     }
 
     #[test]
@@ -688,6 +784,168 @@ mod tests {
         assert!(!paths.contains(&startup_scene.to_string()));
         assert!(paths.contains(&"metadata/terrain/trees/tree.ao".to_string()));
     }
+
+    const MONSTER_FIXTURE: &[(&str, &str)] = &[
+        (
+            "metadata/monsters/monster.ot",
+            "version 3\r\nabstract\r\nextends \"nothing\"\r\n\r\nPositioned {}\r\nBaseEvents {}\r\nLife {}\r\nActor {}\r\nFunctions {}\r\n\r\nclient\r\n{\r\n\tRender\r\n\t{\r\n\t}\r\n}\r\n",
+        ),
+        (
+            "metadata/monsters/child.ot",
+            "version 3\r\nextends \"Metadata/Monsters/Monster\"\r\n\r\nclient\r\n{\r\n\tLife\r\n\t{\r\n\t\ton_death = { Bar(); }\r\n\t}\r\n}\r\n",
+        ),
+        (
+            "metadata/monsters/walker.ot",
+            "version 3\r\nextends \"Metadata/Monsters/Monster\"\r\n\r\nclient\r\n{\r\n\tBaseEvents\r\n\t{\r\n\t\ton_delete = { Qux(); }\r\n\t}\r\n}\r\n",
+        ),
+        (
+            "metadata/monsters/ghoul.ot",
+            "version 3\r\nextends \"Metadata/Monsters/Monster\"\r\n\r\nclient\r\n{\r\n\tActor\r\n\t{\r\n\t\ton_start_Revive = { Rise(); }\r\n\t}\r\n}\r\n",
+        ),
+        (
+            "metadata/monsters/vaalconstructs/vaalconstructrevivebase.ot",
+            MONSTER_MIXIN,
+        ),
+        (
+            "metadata/monsters/leagueabyss/abyssmonsterbase.ot",
+            MONSTER_MIXIN,
+        ),
+        (
+            "metadata/monsters/necromancerremakebook/znecromancerrevivebase.ot",
+            MONSTER_MIXIN,
+        ),
+        (
+            "metadata/monsters/leagueexpeditionnew/expedition2/expedition2monsteraddon.ot",
+            MONSTER_MIXIN,
+        ),
+        (
+            "metadata/chests/chest.ot",
+            "version 3\r\nextends \"nothing\"\r\n\r\nclient\r\n{\r\n\tLife\r\n\t{\r\n\t\ton_death = { C(); }\r\n\t}\r\n}\r\n",
+        ),
+    ];
+    const MONSTER_MIXIN: &str = "version 3\r\nabstract\r\nextends \"nothing\"\r\n\r\nclient\r\n{\r\n\tLife\r\n\t{\r\n\t\ton_revive = { Glow(); }\r\n\t}\r\n}\r\n";
+    const CORPSE_TARGETS: [&str; 7] = [
+        "metadata/monsters/child.ot",
+        "metadata/monsters/ghoul.ot",
+        "metadata/monsters/leagueabyss/abyssmonsterbase.ot",
+        "metadata/monsters/leagueexpeditionnew/expedition2/expedition2monsteraddon.ot",
+        "metadata/monsters/monster.ot",
+        "metadata/monsters/necromancerremakebook/znecromancerrevivebase.ot",
+        "metadata/monsters/vaalconstructs/vaalconstructrevivebase.ot",
+    ];
+
+    #[test]
+    fn corpses_target_monster_ot_planned_types_and_mixins() {
+        let templates = Templates::from_texts(MONSTER_FIXTURE);
+        let plan = plan_monster_scripts(
+            &templates,
+            MonsterScripts {
+                icons: false,
+                corpses: true,
+            },
+        )
+        .unwrap();
+        let mut entries: Vec<(&str, &str, u32)> = MONSTER_FIXTURE
+            .iter()
+            .map(|(path, _)| (*path, "monsters", 12))
+            .collect();
+        entries.push(("metadata/monsters/notes.txt", "monsters", 12));
+        let index = BundleIndex::for_test_paths(&entries);
+        for patches in [
+            &[PatchId::Corpses][..],
+            &[PatchId::MonsterIcons, PatchId::Corpses],
+        ] {
+            let candidates = collect_patch_targets(&index, patches, Filters::monsters(&plan));
+            let paths: Vec<String> = dedup_candidates(candidates.unwrap())
+                .into_iter()
+                .map(|(path, _)| path)
+                .collect();
+            assert_eq!(paths, CORPSE_TARGETS, "{patches:?}");
+        }
+    }
+
+    #[test]
+    fn both_monster_patches_share_one_pass() {
+        use PatchId::{Camera, Corpses, MonsterIcons, MonsterSounds};
+        assert_eq!(
+            transform_passes(&[Corpses, MonsterSounds, Camera]),
+            [Corpses, MonsterSounds, Camera]
+        );
+        assert_eq!(
+            transform_passes(&[Corpses, MonsterSounds, MonsterIcons, Camera]),
+            [MonsterSounds, MonsterIcons, Camera]
+        );
+        assert_eq!(transform_passes(&[MonsterIcons, Corpses]), [MonsterIcons]);
+    }
+
+    #[test]
+    fn both_monster_patches_write_each_file_once_in_either_order() {
+        use crate::bundle::pack_uncompressed_bundle;
+        use crate::patches::text::{decode_utf16, encode_utf16_bom};
+        let temp = tempfile::tempdir().unwrap();
+        let bundle_dir = temp.path().join("Bundles2");
+        std::fs::create_dir(&bundle_dir).unwrap();
+        let names: Vec<String> = (0..MONSTER_FIXTURE.len())
+            .map(|i| format!("monsters{i}"))
+            .collect();
+        let mut entries = Vec::new();
+        for ((path, text), name) in MONSTER_FIXTURE.iter().zip(&names) {
+            let bytes = encode_utf16_bom(text);
+            std::fs::write(
+                bundle_dir.join(format!("{name}.bundle.bin")),
+                pack_uncompressed_bundle(&bytes).unwrap(),
+            )
+            .unwrap();
+            entries.push((*path, name.as_str(), bytes.len() as u32));
+        }
+        let index = BundleIndex::for_test_paths(&entries);
+        let store = BundleStore::new(temp.path());
+        let run = |patches: &[PatchId]| -> BTreeMap<String, String> {
+            let set = compute_patch_set(&store, &index, patches, &PatchParams::default()).unwrap();
+            set.changes
+                .iter()
+                .map(|change| {
+                    let file = index.file_by_path(&change.path).unwrap();
+                    let (_, bytes) = set.replacements[&change.bundle_name]
+                        .iter()
+                        .find(|(other, _)| other.hash == file.hash)
+                        .unwrap();
+                    (change.path.clone(), decode_utf16(bytes).unwrap())
+                })
+                .collect()
+        };
+        let both = run(&[PatchId::MonsterIcons, PatchId::Corpses]);
+        assert_eq!(run(&[PatchId::Corpses, PatchId::MonsterIcons]), both);
+        let mut paths: Vec<&str> = both.keys().map(String::as_str).collect();
+        paths.retain(|path| *path != "metadata/monsters/walker.ot");
+        assert_eq!(paths, CORPSE_TARGETS);
+        let child = &both["metadata/monsters/child.ot"];
+        assert_eq!(
+            child
+                .matches("Call( tps_icon_clear ); Call( tps_corpse_hide );")
+                .count(),
+            1,
+            "{child}"
+        );
+        assert_eq!(
+            both["metadata/monsters/monster.ot"]
+                .matches("tps_corpse_hide =")
+                .count(),
+            1
+        );
+
+        let corpses = run(&[PatchId::Corpses]);
+        assert_eq!(
+            corpses.keys().map(String::as_str).collect::<Vec<_>>(),
+            CORPSE_TARGETS
+        );
+        assert!(corpses.values().all(|text| !text.contains("tps_icon")));
+        let icons = run(&[PatchId::MonsterIcons]);
+        assert!(icons.values().all(|text| !text.contains("tps_corpse")));
+        assert!(icons.contains_key("metadata/monsters/walker.ot"));
+        assert!(!icons.contains_key("metadata/monsters/ghoul.ot"));
+    }
+
     #[test]
     fn kept_ground_preserves_transitive_particles_while_other_effects_are_reduced() {
         use crate::bundle::pack_uncompressed_bundle;

@@ -10,11 +10,11 @@ Pick a preset or choose settings yourself. Settings are grouped by what you want
 
 | Group | Settings |
 | --- | --- |
-| See clearly | No fog, rain, clouds, or weather particles. No dark edges, blur, glow, or chill and low life filters. Brighter dark areas. No Delirium fog |
+| See clearly | No fog, rain, clouds, or weather particles. No dark edges, blur, glow, or chill and low life filters. Brighter dark areas. No Delirium fog. No corpses |
 | Fewer effects | Fewer skill and monster effects. No MTX effects, which also covers some unique item visuals |
 | More FPS | No shadows, fewer lighting extras, no particles, and a mode that hides the world but keeps the UI |
 | Map and camera | Camera zoom (1.2× to 2.4×), minimap reveal with custom colors, monster and object icons on the minimap, no Atlas fog |
-| Items and UI | Colored mod text, shorter Alt tooltips (English client), always visible health bars |
+| Items and UI | Colored mod text, shorter Alt tooltips (English client), always visible health bars, loading screens without area art |
 | Sound | Mute effect sounds, or only skill or monster sounds |
 
 Also:
@@ -63,13 +63,14 @@ Then run `poe2smoother`.
 2. Let the app find the game folder, or pick it with **Browse**.
 3. Pick a preset, or check settings in the groups on the left. Use **Effects to keep**, **MTX to keep**, or **Mod colors** for finer control.
 4. Click **Apply** and confirm.
-5. Click **Restore** before you apply a different selection, and before you update or verify the game.
+5. To change settings later, change them and click **Apply** again. Click **Restore** (if it is available) before you update or verify the game.
 
 ## Safety notes
 
 - Apply and Restore are blocked while Path of Exile 2 is running. Only one app window can apply or restore at a time.
 - The backup lives in `tiny-poe2smoother/poe2.bak` under your local app data folder.
-- If the game crashes or won't start, click **Restore**. Then verify the game files in Steam, or on the standalone client run `PackCheck.exe` in the game folder and start the game. The standalone launcher alone doesn't repair game files.
+- If the game crashes or won't start, click **Restore** (if it is available). Then verify the game files in Steam, or on the standalone client run `PackCheck.exe` in the game folder and start the game. The standalone launcher alone doesn't repair game files.
+- If another tool changed the game files, Apply and Restore stay off. Repair the game files as in the line above, then close the game and reopen the app. After a repair, **Restore** only cleans up an old backup.
 - If a game update changes the bundle layout, the app may refuse to patch until tiny-poe2smoother is updated.
 
 ## How it works

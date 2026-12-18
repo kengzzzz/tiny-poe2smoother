@@ -6,8 +6,8 @@ use std::sync::{Arc, Mutex, mpsc};
 use eframe::egui;
 use egui::accesskit::Role;
 use egui_kittest::Harness;
-use egui_kittest::kittest::{Queryable, by};
-use tiny_poe2smoother::app::{AppStatus, PatchState};
+use egui_kittest::kittest::{NodeT, Queryable, by};
+use tiny_poe2smoother::app::{AppStatus, PatchState, repair_steps};
 use tiny_poe2smoother::install::InstallLayout;
 use tiny_poe2smoother::patches::{
     EffectLevel, EffectSkillCatalogEntry, IconColor, IconShape, IconSize, MarkerIcon, MinimapStyle,
@@ -141,6 +141,10 @@ fn nothing_runs_past_the_right_edge_at_min_size() {
             status: None,
             ..app()
         },
+    ));
+    cases.push((
+        "another tool".to_string(),
+        in_state(PatchState::ForeignEdit),
     ));
 
     let right = f64::from(MIN[0]) + 0.5;
@@ -310,13 +314,13 @@ fn apply_confirm_rows_show_every_group_to_keyboard_and_screen_readers() {
         },
         MIN,
     );
-    harness.get_by_label("Apply 19 settings?");
+    harness.get_by_label("Apply 21 settings?");
     for (title, count, first) in [
-        ("See clearly", 4, "Remove fog and weather"),
+        ("See clearly", 5, "Remove fog and weather"),
         ("Fewer effects", 2, "Reduce skill and monster effects"),
         ("More FPS", 4, "Remove shadows"),
         ("Map and camera", 5, "Zoom out farther"),
-        ("Items and UI", 3, "Color mod text"),
+        ("Items and UI", 4, "Color mod text"),
         ("Sound", 1, "Mute all effect sounds"),
     ] {
         harness.get(by().label_contains(&format!("{title}, {count}: {first}")));
@@ -327,6 +331,82 @@ fn apply_confirm_rows_show_every_group_to_keyboard_and_screen_readers() {
     harness.run_steps(4);
     harness.get_by_label("Mark objects on the minimap");
     harness.get_by_label("Remove Atlas fog");
+}
+
+fn in_state(patch_state: PatchState) -> GuiApp {
+    let mut app = app();
+    app.status.as_mut().unwrap().patch_state = patch_state;
+    app
+}
+
+#[test]
+fn apply_replaces_the_current_patch() {
+    let footer = harness(in_state(PatchState::Patched), DEFAULT);
+    assert!(!footer.get_by_label("Apply").accesskit_node().is_disabled());
+
+    let confirm = harness(
+        GuiApp {
+            confirm_apply: true,
+            ..in_state(PatchState::Patched)
+        },
+        DEFAULT,
+    );
+    confirm.get_by_label("This replaces the current patch.");
+    assert!(
+        confirm
+            .query_by_label("The game files are backed up first.")
+            .is_none()
+    );
+}
+
+#[test]
+fn apply_waits_for_a_repair_when_the_backup_is_missing() {
+    for layout in [InstallLayout::ContentGgpk, InstallLayout::LooseBundles] {
+        let hint = repair_steps(layout);
+        let mut app = in_state(PatchState::PatchedMissingBackup);
+        app.status.as_mut().unwrap().install_layout = layout;
+        let mut harness = harness(app, DEFAULT);
+        harness.get_by_label("Backup missing");
+        let banner = format!("Patched, but the backup is missing. {hint}");
+        harness.get(by().label(&banner).role(Role::Label));
+        assert!(harness.get_by_label("Apply").accesskit_node().is_disabled());
+        assert!(harness.query_by_label(hint).is_none());
+        harness.get_by_label("Apply").hover();
+        harness.run_steps(40);
+        harness.get_by_label(hint);
+    }
+}
+
+#[test]
+fn another_tool_blocks_apply_and_restore() {
+    for layout in [InstallLayout::ContentGgpk, InstallLayout::LooseBundles] {
+        let hint = repair_steps(layout);
+        let state = || {
+            let mut app = in_state(PatchState::ForeignEdit);
+            app.status.as_mut().unwrap().install_layout = layout;
+            app
+        };
+        let mut footer = harness(state(), DEFAULT);
+        footer.get_by_label("Other tool");
+        let banner = format!("Another tool changed the game files. {hint}");
+        footer.get(by().label(&banner).role(Role::Label));
+        assert!(footer.get_by_label("Apply").accesskit_node().is_disabled());
+        assert!(
+            footer
+                .get_by_label("Restore")
+                .accesskit_node()
+                .is_disabled()
+        );
+        assert!(footer.query_by_label(hint).is_none());
+        footer.get_by_label("Apply").hover();
+        footer.run_steps(40);
+        footer.get_by_label(hint);
+
+        let mut footer = harness(state(), DEFAULT);
+        footer.get_by_label("Restore").hover();
+        footer.run_steps(40);
+        footer.get_by_label(hint);
+    }
 }
 
 #[test]
@@ -679,6 +759,7 @@ fn each_object_icon_button_edits_only_its_own_kind() {
         (ObjectKind::Expedition, "Expedition icon"),
         (ObjectKind::Delirium, "Delirium icon"),
         (ObjectKind::Ritual, "Ritual icon"),
+        (ObjectKind::Supplies, "Supply chests icon"),
         (ObjectKind::Quest, "Quest objects icon"),
     ] {
         let mut harness = harness(object_icons_open(), DEFAULT);
@@ -722,28 +803,40 @@ fn object_icon_picker_closes_when_the_patch_turns_off() {
 
 #[test]
 fn object_icon_buttons_line_up_and_fit_the_window() {
-    for size in [MIN, DEFAULT] {
-        let harness = harness(object_icons_open(), size);
-        let lefts: Vec<f32> = [
+    let columns = [
+        &[
             "Checkpoints icon",
             "Essences icon",
             "Breaches icon",
             "Delirium icon",
             "Quest objects icon",
-        ]
-        .into_iter()
-        .map(|label| rect(&harness, label).left())
-        .collect();
-        assert!(
-            lefts.iter().all(|left| (left - lefts[0]).abs() < 0.5),
-            "{size:?} {lefts:?}"
-        );
-        for label in [
+        ][..],
+        &[
+            "Waypoints icon",
+            "Strongboxes icon",
+            "Abyss icon",
+            "Ritual icon",
+        ],
+        &[
             "Exits icon",
             "Shrines icon",
             "Expedition icon",
-            "Ritual icon",
-        ] {
+            "Supply chests icon",
+        ],
+    ];
+    for size in [MIN, DEFAULT] {
+        let harness = harness(object_icons_open(), size);
+        for column in columns {
+            let lefts: Vec<f32> = column
+                .iter()
+                .map(|label| rect(&harness, label).left())
+                .collect();
+            assert!(
+                lefts.iter().all(|left| (left - lefts[0]).abs() < 0.5),
+                "{size:?} {column:?} {lefts:?}"
+            );
+        }
+        for label in columns[2] {
             let rect = rect(&harness, label);
             assert!(rect.right() <= size[0], "{label} at {rect:?} in {size:?}");
         }

@@ -65,6 +65,7 @@ pub const GROUPS: &[Group] = &[
                 aliases: "lighting brighter sun moon darkness",
             },
             whole(PatchId::Delirium, "delirium league"),
+            whole(PatchId::Corpses, "corpses bodies dead death clutter"),
         ],
     },
     Group {
@@ -108,7 +109,7 @@ pub const GROUPS: &[Group] = &[
             ),
             whole(
                 PatchId::ObjectIcons,
-                "minimap object icons markers checkpoints waypoints exits essences strongboxes shrines breaches abyss expedition delirium ritual quest",
+                "minimap object icons markers checkpoints waypoints exits essences strongboxes shrines breaches abyss expedition delirium ritual supplies supply chests conquerors quest",
             ),
             whole(PatchId::AtlasFog, "atlas fog of war"),
         ],
@@ -123,6 +124,10 @@ pub const GROUPS: &[Group] = &[
                 "compact mod lines affix prefix suffix tier tooltip",
             ),
             whole(PatchId::MonsterHpBar, "monster health bars hp life"),
+            whole(
+                PatchId::LoadingScreen,
+                "loading screens art picture background tips hints area name gears spinner",
+            ),
         ],
     },
     Group {
@@ -519,6 +524,16 @@ mod tests {
         mtx.set_option("town_portals", true, &mut selected, &mut options);
         mtx.set_option("town_portals", false, &mut selected, &mut options);
         assert!(mtx.is_on(&selected, &options));
+
+        let loading = setting("Hide loading screen art");
+        loading.set_on(true, &mut selected, &mut options);
+        for key in ["tip", "area_name", "gears"] {
+            loading.set_option(key, true, &mut selected, &mut options);
+        }
+        for key in ["tip", "area_name", "gears"] {
+            loading.set_option(key, false, &mut selected, &mut options);
+        }
+        assert!(loading.is_on(&selected, &options));
     }
 
     #[test]
@@ -561,6 +576,10 @@ mod tests {
         assert_eq!(hits("atmosphere"), ["Remove fog and weather"]);
         assert!(hits("glow").contains(&"Remove lighting extras"));
         assert!(hits("mtx portals").contains(&"Remove MTX effects"));
+        assert_eq!(hits("loading"), ["Hide loading screen art"]);
+        assert_eq!(hits("black screen"), ["Hide the world"]);
+        assert_eq!(hits("corpse"), ["Remove corpses"]);
+        assert!(hits("supply").contains(&"Mark objects on the minimap"));
         assert!(hits("nothing like this").is_empty());
     }
 }

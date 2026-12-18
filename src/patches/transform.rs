@@ -1,10 +1,10 @@
-use super::catalog::{PatchId, PatchOptions};
+use super::catalog::{PatchId, PatchOptions, patch_info};
 use super::client_strings::compact_mod_lines;
 use super::color_mods::ColorMatcher;
 use super::effect_skills::{EffectLevel, EffectsFilter};
 use super::minimap::{MinimapStyle, recolor, reveal_floor};
-use super::monster_icons::{MonsterIconStyle, MonsterPlan, monster_icons};
-use super::object_icons::{ObjectPlan, object_icons};
+use super::monster_icons::{MonsterIconStyle, MonsterPlan, monster_scripts};
+use super::object_icons::{ObjectPlan, object_icons, without_comments};
 use super::targeting::{
     EFFECT_PROTECTED_PREFIXES, PARTICLE_PROTECTED_PREFIXES, ends_with_path_ci,
     is_startup_scene_protected, normalize_path, patch_applies_path, patch_targets_path,
@@ -13,7 +13,7 @@ use super::text::{
     decode_utf16, decode_utf16_lossless, empty_named_blocks, encode_utf16_bom, find_matching_brace,
     remove_function_calls, replace_array_property, replace_utf16, strip_client_blocks,
 };
-use anyhow::{Result, bail};
+use anyhow::{Result, anyhow, bail};
 use regex::Regex;
 use std::borrow::Cow;
 use std::collections::HashSet;
@@ -69,6 +69,19 @@ const POST_PROCESS_SWITCHES: &[(&str, &str)] = &[
     ("depth_of_field", "dof_enable"),
     ("desaturation", "desaturation_enable"),
 ];
+/// The switch that hides each loading screen element, its id and its block type.
+const LOADING_SCREEN_ELEMENTS: &[(Option<&str>, &str, &str)] = &[
+    (None, "loading_screen_area_image", "Picture"),
+    (Some("tip"), "loading_screen_tip_label", "Label"),
+    (Some("area_name"), "loading_screen_area_name", "Label"),
+];
+const DDS_HEADER_LEN: usize = 128;
+const PREVIEW_AT: usize = 28;
+const DX10_DDS_HEADER_LEN: usize = 148;
+const DXGI_BC7: [u32; 2] = [98, 99];
+// BC7 mode 6 with every endpoint, p-bit and index at zero decodes to transparent black.
+const TRANSPARENT_BC7_BLOCK: [u8; 16] = [0x40, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+const RGBA_MASKS: [u32; 4] = [0xff, 0xff00, 0xff_0000, 0xff00_0000];
 const TOWN_PORTALS_PREFIX: &str = "metadata/effects/microtransactions/town_portals/";
 static DEFAULT_OPTIONS: PatchOptions = PatchOptions::new();
 
@@ -77,7 +90,7 @@ pub(super) struct TransformCtx<'a> {
     pub zoom: f64,
     pub minimap: &'a MinimapStyle,
     pub monster_icons: &'a MonsterIconStyle,
-    /// `None` when monster icons aren't selected.
+    /// `None` when neither monster script patch is selected.
     pub monsters: Option<&'a MonsterPlan>,
     /// `None` when object icons aren't selected.
     pub objects: Option<&'a ObjectPlan>,
@@ -153,11 +166,13 @@ pub(super) fn transform(
         }
         PatchId::CompactModLines => compact_mod_lines(bytes, ctx.options),
         PatchId::MonsterHpBar => monster_hp_bar(bytes),
-        PatchId::MonsterIcons => {
-            monster_icons(path, bytes, ctx.options, ctx.monster_icons, ctx.monsters)
-        }
+        PatchId::MonsterIcons | PatchId::Corpses => ctx.monsters.map_or_else(
+            || Ok(bytes.to_vec()),
+            |plan| monster_scripts(path, bytes, ctx.options, ctx.monster_icons, plan),
+        ),
         PatchId::ObjectIcons => object_icons(path, bytes, ctx.objects),
         PatchId::BlackScreen => black_screen(bytes),
+        PatchId::LoadingScreen => loading_screen(path, bytes, ctx.options),
     }
 }
 
@@ -421,6 +436,218 @@ fn monster_hp_bar(bytes: &[u8]) -> Result<Vec<u8>> {
     lines.insert(index, "\tbase_maximum_life = 1".to_string());
     lines.insert(index, "\tbase_maximum_energy_shield = 1".to_string());
     Ok(encode_utf16_bom(&lines.join("\r\n")))
+}
+
+fn loading_screen(path: &str, bytes: &[u8], options: &PatchOptions) -> Result<Vec<u8>> {
+    if ends_with_path_ci(path, ".dds") {
+        return blank_bc7_texture(path, bytes);
+    }
+    if ends_with_path_ci(path, ".dds.header") {
+        return blank_texture_preview(path, bytes);
+    }
+    let mut text = decode_utf16(bytes)?;
+    for &(option, id, kind) in LOADING_SCREEN_ELEMENTS {
+        if option.is_none_or(|key| options.enabled(PatchId::LoadingScreen, key)) {
+            text = hide_ui_element(&text, id, kind)?;
+        }
+    }
+    Ok(encode_utf16_bom(&text))
+}
+
+fn hide_ui_element(text: &str, id: &str, kind: &str) -> Result<String> {
+    // Read from a copy with comments blanked, so commented-out ids and blocks don't count.
+    let code = without_comments(text);
+    let code: Vec<&str> = code.split("\r\n").collect();
+    let mut lines: Vec<Cow<'_, str>> = text.split("\r\n").map(Cow::Borrowed).collect();
+    let mut found = (0..code.len()).filter(|&at| ui_property(code[at]) == Some(("id", id)));
+    let block = match (found.next(), found.next()) {
+        (Some(at), None) => ui_block(&code, at)
+            .filter(|&(start, _)| code[start].split_whitespace().nth(1) == Some(kind))
+            .map(|block| (at, block)),
+        _ => None,
+    };
+    let Some((at, (start, end))) = block else {
+        bail!(
+            "arealoadingscreen.ui no longer has exactly one {kind} with the id {id}.\n\
+             This game version is not supported yet. Turn off \"{}\" or wait for a tiny-poe2smoother update",
+            patch_info(PatchId::LoadingScreen).title
+        );
+    };
+    let mut depth = 0usize;
+    let mut rewritten = false;
+    for (line, code) in lines[start + 1..end].iter_mut().zip(&code[start + 1..end]) {
+        match ui_keyword(code) {
+            Some("begin" | "template") => depth += 1,
+            Some("end") => depth = depth.saturating_sub(1),
+            _ if depth == 0 && ui_property(code).is_some_and(|(key, _)| key == "visible") => {
+                *line = Cow::Owned(format!("{}visible = false;", indent(line)));
+                rewritten = true;
+            }
+            _ => {}
+        }
+    }
+    if !rewritten {
+        let hidden = format!("{}visible = false;", indent(&lines[at]));
+        lines.insert(at + 1, Cow::Owned(hidden));
+    }
+    Ok(lines.join("\r\n"))
+}
+
+pub(super) fn gears_unsupported(path: &str, problem: &str) -> anyhow::Error {
+    anyhow!(
+        "{path} {problem}.\n\
+         This game version is not supported yet. Turn off Gears in \"{}\" or wait for a tiny-poe2smoother update",
+        patch_info(PatchId::LoadingScreen).title
+    )
+}
+
+fn blank_bc7_texture(path: &str, bytes: &[u8]) -> Result<Vec<u8>> {
+    let Some((header, blocks)) = bytes.split_at_checked(DX10_DDS_HEADER_LEN) else {
+        return Err(gears_unsupported(path, "is not a DDS texture"));
+    };
+    let field = |at| le_u32(header, at);
+    if &header[..4] != b"DDS " || field(4) != 124 {
+        return Err(gears_unsupported(path, "is not a DDS texture"));
+    }
+    if &header[84..88] != b"DX10"
+        || !DXGI_BC7.contains(&field(128))
+        || field(132) != 3
+        || field(140) != 1
+    {
+        return Err(gears_unsupported(path, "is not a BC7 texture"));
+    }
+    if blocks.len() % 16 != 0 || bc7_len(field(16), field(12), field(28)) != Some(blocks.len()) {
+        return Err(gears_unsupported(
+            path,
+            "does not hold the mip levels its header lists",
+        ));
+    }
+    let mut out = bytes.to_vec();
+    out[DX10_DDS_HEADER_LEN..]
+        .as_chunks_mut::<16>()
+        .0
+        .fill(TRANSPARENT_BC7_BLOCK);
+    Ok(out)
+}
+
+fn blank_texture_preview(path: &str, bytes: &[u8]) -> Result<Vec<u8>> {
+    let Some((header, pixels)) = bytes.split_at_checked(PREVIEW_AT + DDS_HEADER_LEN) else {
+        return Err(gears_unsupported(path, "no longer describes a BC7 texture"));
+    };
+    let field = |at| le_u32(header, at);
+    // The game's prefix: version, width, height, mips, format code, preview length, .dds length.
+    let (version, width, height, mips) = (field(0), field(4), field(8), field(12));
+    let (preview_len, dds_len) = (field(20) as usize, field(24) as usize);
+    let describes_texture = version == 3
+        && preview_len == bytes.len() - PREVIEW_AT
+        && bc7_len(width, height, mips)
+            .and_then(|len| len.checked_add(DX10_DDS_HEADER_LEN))
+            .is_some_and(|len| len == dds_len);
+    if !describes_texture {
+        return Err(gears_unsupported(path, "no longer describes a BC7 texture"));
+    }
+    let preview = |at| field(PREVIEW_AT + at);
+    let (preview_height, preview_width, preview_mips) = (preview(12), preview(16), preview(28));
+    let is_rgba = &header[PREVIEW_AT..PREVIEW_AT + 4] == b"DDS "
+        && preview(4) == 124
+        && preview_width.checked_mul(4) == Some(preview(20))
+        && preview(76) == 32
+        && preview(80) == 0x41
+        && preview(84) == 0
+        && preview(88) == 32
+        && (0..4).all(|mask| preview(92 + 4 * mask) == RGBA_MASKS[mask]);
+    let is_last_mips = mips.checked_sub(preview_mips).is_some_and(|skipped| {
+        let level = |size: u32| size.checked_shr(skipped).unwrap_or(0).max(1);
+        level(width) == preview_width && level(height) == preview_height
+    });
+    if !is_rgba
+        || !is_last_mips
+        || rgba_len(preview_width, preview_height, preview_mips) != Some(pixels.len())
+    {
+        return Err(gears_unsupported(
+            path,
+            "no longer holds an uncompressed preview of the texture",
+        ));
+    }
+    let mut out = bytes.to_vec();
+    out[PREVIEW_AT + DDS_HEADER_LEN..].fill(0);
+    Ok(out)
+}
+
+fn le_u32(bytes: &[u8], at: usize) -> u32 {
+    u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]])
+}
+
+fn bc7_len(width: u32, height: u32, mips: u32) -> Option<usize> {
+    mip_chain_len(width, height, mips, |width, height| {
+        width.div_ceil(4) * height.div_ceil(4) * 16
+    })
+}
+
+fn rgba_len(width: u32, height: u32, mips: u32) -> Option<usize> {
+    mip_chain_len(width, height, mips, |width, height| width * height * 4)
+}
+
+fn mip_chain_len(
+    width: u32,
+    height: u32,
+    mips: u32,
+    level_len: impl Fn(u128, u128) -> u128,
+) -> Option<usize> {
+    let levels = width.max(height).bit_width();
+    if width == 0 || height == 0 || mips == 0 || mips > levels {
+        return None;
+    }
+    let total: u128 = (0..mips)
+        .map(|level| {
+            level_len(
+                u128::from((width >> level).max(1)),
+                u128::from((height >> level).max(1)),
+            )
+        })
+        .sum();
+    usize::try_from(total).ok()
+}
+
+fn ui_block(lines: &[&str], at: usize) -> Option<(usize, usize)> {
+    let mut depth = 0usize;
+    let mut start = None;
+    for (index, line) in lines[..at].iter().enumerate().rev() {
+        match ui_keyword(line) {
+            Some("end") => depth += 1,
+            Some("begin" | "template") if depth == 0 => {
+                start = Some(index);
+                break;
+            }
+            Some("begin" | "template") => depth -= 1,
+            _ => {}
+        }
+    }
+    let mut depth = 0usize;
+    for (index, line) in lines.iter().enumerate().skip(at + 1) {
+        match ui_keyword(line) {
+            Some("begin" | "template") => depth += 1,
+            Some("end") if depth == 0 => return Some((start?, index)),
+            Some("end") => depth -= 1,
+            _ => {}
+        }
+    }
+    None
+}
+
+fn ui_keyword(line: &str) -> Option<&str> {
+    line.split_whitespace()
+        .next()
+        .filter(|word| matches!(*word, "begin" | "template" | "end"))
+}
+
+fn ui_property(line: &str) -> Option<(&str, &str)> {
+    let (key, value) = line.split_once('=')?;
+    Some((key.trim(), value.split_once(';')?.0.trim()))
+}
+
+fn indent(line: &str) -> &str {
+    &line[..line.len() - line.trim_start().len()]
 }
 
 /// Stubs every function body so lighting and post-processing output nothing.
@@ -981,6 +1208,353 @@ SoundEvents {}\r\n}";
         )
         .unwrap();
         assert_eq!(untouched, bare);
+    }
+
+    const AREA_LOADING_SCREEN: &str = "\r\n<DEFINITIONS>\r\n\r\nbegin Frame\r\n\tbackground_colour = Colours.Black;\r\nend\r\n\r\nbegin Picture\r\n\tid = loading_screen_area_image;\r\n\tfloat = center;\r\nend\r\n\r\nbegin Label\r\n\tid = loading_screen_tip_label;\r\n\tfont = Fonts.Large;\r\nend\r\n\r\nbegin Label\r\n\tid = loading_screen_area_name;\r\n\tfont_size = 60;\r\nend\r\n";
+    const ART: &str = "loading_screen_area_image";
+    const TIP: &str = "loading_screen_tip_label";
+    const AREA_NAME: &str = "loading_screen_area_name";
+
+    fn loading_screen_with(text: &str, hide: &[&str]) -> Result<Vec<u8>> {
+        let mut options = PatchOptions::new();
+        for key in hide {
+            options.set(PatchId::LoadingScreen, key, true);
+        }
+        let ctx = TransformCtx {
+            options: &options,
+            ..TransformCtx::default()
+        };
+        transform(
+            PatchId::LoadingScreen,
+            "metadata/ui/loadingstate/arealoadingscreen.ui",
+            &encode_utf16_bom(text),
+            ctx,
+        )
+    }
+
+    fn hidden(text: &str, ids: &[&str]) -> String {
+        let mut text = text.to_string();
+        for id in ids {
+            text = text.replace(
+                &format!("\tid = {id};\r\n"),
+                &format!("\tid = {id};\r\n\tvisible = false;\r\n"),
+            );
+        }
+        text
+    }
+
+    #[test]
+    fn loading_screen_hides_only_the_art_by_default() {
+        let out = transform(
+            PatchId::LoadingScreen,
+            "metadata/ui/loadingstate/arealoadingscreen.ui",
+            &encode_utf16_bom(AREA_LOADING_SCREEN),
+            TransformCtx::default(),
+        )
+        .unwrap();
+        assert_eq!(out, encode_utf16_bom(&hidden(AREA_LOADING_SCREEN, &[ART])));
+    }
+
+    #[test]
+    fn loading_screen_hides_the_checked_text() {
+        for (hide, ids) in [
+            (&["tip"][..], &[ART, TIP][..]),
+            (&["area_name"], &[ART, AREA_NAME]),
+            (&["tip", "area_name"], &[ART, TIP, AREA_NAME]),
+            (&["gears"], &[ART]),
+        ] {
+            let out = loading_screen_with(AREA_LOADING_SCREEN, hide).unwrap();
+            assert_eq!(
+                decode_utf16(&out).unwrap(),
+                hidden(AREA_LOADING_SCREEN, ids),
+                "{hide:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn loading_screen_sets_visible_once() {
+        let both = ["tip", "area_name"];
+        let once = loading_screen_with(AREA_LOADING_SCREEN, &both).unwrap();
+        let twice = loading_screen_with(&decode_utf16(&once).unwrap(), &both).unwrap();
+        assert_eq!(twice, once);
+
+        let shown = AREA_LOADING_SCREEN.replace(
+            "\tfloat = center;\r\n",
+            "\tfloat = center;\r\n\tvisible = true;\r\n",
+        );
+        let out = decode_utf16(&loading_screen_with(&shown, &[]).unwrap()).unwrap();
+        assert!(!out.contains("visible = true;"), "{out}");
+        assert_eq!(out.matches("visible = false;").count(), 1, "{out}");
+        assert!(
+            out.contains("\tfloat = center;\r\n\tvisible = false;\r\nend"),
+            "{out}"
+        );
+
+        let nested = AREA_LOADING_SCREEN.replace(
+            "\tfloat = center;\r\n",
+            "\tfloat = center;\r\n\tplay_when_fully_visible = true;\r\n\tbegin Label\r\n\t\tvisible = false;\r\n\tend\r\n",
+        );
+        let out = decode_utf16(&loading_screen_with(&nested, &[]).unwrap()).unwrap();
+        assert!(out.contains(&format!("\tid = {ART};\r\n\tvisible = false;\r\n")));
+        assert!(out.contains("\tplay_when_fully_visible = true;\r\n\tbegin Label\r\n\t\tvisible = false;\r\n\tend\r\nend"));
+        assert_eq!(out.matches("visible = false;").count(), 2, "{out}");
+    }
+
+    #[test]
+    fn loading_screen_fails_only_for_a_missing_element_it_hides() {
+        let renamed = AREA_LOADING_SCREEN.replace(ART, "loading_screen_area_art");
+        let err = loading_screen_with(&renamed, &[]).unwrap_err().to_string();
+        assert!(err.contains(ART), "{err}");
+        assert!(err.contains("not supported yet"), "{err}");
+        assert!(!err.contains("Verify"), "{err}");
+
+        let no_tip = AREA_LOADING_SCREEN.replace(&format!("\tid = {TIP};\r\n"), "");
+        assert!(loading_screen_with(&no_tip, &["area_name"]).is_ok());
+        assert!(loading_screen_with(&no_tip, &["tip"]).is_err());
+    }
+
+    #[test]
+    fn loading_screen_needs_one_id_in_a_block_of_its_type() {
+        let twice = AREA_LOADING_SCREEN.replace(
+            "\tid = loading_screen_tip_label;\r\n",
+            &format!("\tid = {ART};\r\n"),
+        );
+        assert!(loading_screen_with(&twice, &[]).is_err());
+
+        let label = AREA_LOADING_SCREEN.replace("begin Picture", "begin Label");
+        assert!(loading_screen_with(&label, &[]).is_err());
+
+        let child = AREA_LOADING_SCREEN.replace(
+            &format!("begin Picture\r\n\tid = {ART};\r\n"),
+            &format!("begin Picture\r\n\tbegin Frame\r\n\t\tid = {ART};\r\n\tend\r\n"),
+        );
+        assert!(loading_screen_with(&child, &[]).is_err());
+
+        let unclosed = AREA_LOADING_SCREEN.trim_end_matches("end\r\n");
+        assert!(loading_screen_with(unclosed, &["area_name"]).is_err());
+
+        let based = AREA_LOADING_SCREEN.replace("begin Picture", "begin Picture based on art");
+        assert!(loading_screen_with(&based, &[]).is_ok());
+    }
+
+    #[test]
+    fn loading_screen_ignores_commented_out_ids_and_blocks() {
+        let old_picture = format!(
+            "/*\r\nbegin Picture\r\n\tid = {ART};\r\n\tfloat = center;\r\nend\r\n*/\r\n//begin Picture\r\n//\tid = {ART};\r\n//end\r\n"
+        );
+        let with_old =
+            |text: &str| text.replacen("begin Picture", &format!("{old_picture}begin Picture"), 1);
+        let quoted = "\ttext = \"a /* b // c\";\r\n";
+        let with_quote = |text: &str| {
+            text.replacen(
+                "\tfont = Fonts.Large;\r\n",
+                &format!("\tfont = Fonts.Large;\r\n{quoted}"),
+                1,
+            )
+        };
+        let input = with_quote(&with_old(AREA_LOADING_SCREEN));
+        let out = loading_screen_with(&input, &["tip"]).unwrap();
+        let expected = with_quote(&with_old(&hidden(AREA_LOADING_SCREEN, &[ART, TIP])));
+        assert_eq!(decode_utf16(&out).unwrap(), expected);
+
+        let renamed = with_old(&AREA_LOADING_SCREEN.replace(ART, "loading_screen_area_art"));
+        let err = loading_screen_with(&renamed, &[]).unwrap_err().to_string();
+        assert!(
+            err.contains(&format!("exactly one Picture with the id {ART}")),
+            "{err}"
+        );
+
+        let inner = AREA_LOADING_SCREEN.replace(
+            "\tfloat = center;\r\n",
+            "\t/*\r\n\tbegin Frame\r\n\tend\r\n\tend\r\n\t*/\r\n\tvisible = true; // shown\r\n\tfloat = center;\r\n",
+        );
+        let out = decode_utf16(&loading_screen_with(&inner, &[]).unwrap()).unwrap();
+        assert_eq!(
+            out,
+            inner.replace("\tvisible = true; // shown\r\n", "\tvisible = false;\r\n")
+        );
+    }
+
+    const GEAR: &str = "art/textures/interface/2d/2dart/uiimages/common/loadingscreengear.dds";
+    const GEAR_HEADER: &str =
+        "art/textures/interface/2d/2dart/uiimages/common/4k/LoadingScreenGear.dds.header";
+
+    fn put(bytes: &mut [u8], at: usize, value: u32) {
+        bytes[at..at + 4].copy_from_slice(&value.to_le_bytes());
+    }
+
+    fn changed(bytes: &[u8], fields: &[(usize, u32)]) -> Vec<u8> {
+        let mut bytes = bytes.to_vec();
+        for &(at, value) in fields {
+            put(&mut bytes, at, value);
+        }
+        bytes
+    }
+
+    fn gears(path: &str, bytes: &[u8]) -> Result<Vec<u8>> {
+        transform(PatchId::LoadingScreen, path, bytes, TransformCtx::default())
+    }
+
+    /// 8x8 with 4 mips, so 4, 1, 1 and 1 blocks.
+    fn gear_dds() -> Vec<u8> {
+        let mut bytes = vec![0; 148];
+        bytes[..4].copy_from_slice(b"DDS ");
+        bytes[84..88].copy_from_slice(b"DX10");
+        let fields = [
+            (4, 124),
+            (8, 0x2_1007),
+            (12, 8),
+            (16, 8),
+            (24, 1),
+            (28, 4),
+            (76, 32),
+            (80, 4),
+            (108, 0x40_1008),
+            (128, 98),
+            (132, 3),
+            (140, 1),
+        ];
+        let mut bytes = changed(&bytes, &fields);
+        bytes.extend((0..7 * 16u8).map(|at| if at % 16 == 0 { 0x20 } else { at }));
+        bytes
+    }
+
+    /// Prefix for the texture above, then its last 3 mips (4x4, 2x2, 1x1) as RGBA.
+    fn gear_header() -> Vec<u8> {
+        let mut bytes = vec![0; 28 + 128];
+        bytes[28..32].copy_from_slice(b"DDS ");
+        let prefix = [3, 8, 8, 4, 213, 212, 260];
+        let mut fields: Vec<(usize, u32)> = prefix
+            .into_iter()
+            .enumerate()
+            .map(|(at, value)| (4 * at, value))
+            .collect();
+        fields.extend(
+            [
+                (4, 124),
+                (8, 0x2_100f),
+                (12, 4),
+                (16, 4),
+                (20, 16),
+                (24, 1),
+                (28, 3),
+                (76, 32),
+                (80, 0x41),
+                (88, 32),
+                (92, 0xff),
+                (96, 0xff00),
+                (100, 0xff_0000),
+                (104, 0xff00_0000),
+                (108, 0x40_1008),
+            ]
+            .map(|(at, value)| (28 + at, value)),
+        );
+        let mut bytes = changed(&bytes, &fields);
+        bytes.extend(1..=84u8);
+        bytes
+    }
+
+    #[test]
+    fn gears_texture_gets_transparent_bc7_blocks() {
+        let dds = gear_dds();
+        let out = gears(GEAR, &dds).unwrap();
+        assert_eq!(out.len(), dds.len());
+        assert_eq!(out[..148], dds[..148]);
+        let (blocks, rest) = out[148..].as_chunks::<16>();
+        assert_eq!((blocks.len(), rest.len()), (7, 0));
+        assert!(blocks.iter().all(|block| *block == TRANSPARENT_BC7_BLOCK));
+        assert_eq!(gears(GEAR, &out).unwrap(), out);
+
+        let srgb = changed(&dds, &[(128, 99)]);
+        assert_eq!(gears(GEAR, &srgb).unwrap()[148..], out[148..]);
+    }
+
+    #[test]
+    fn gears_preview_gets_transparent_pixels() {
+        let header = gear_header();
+        let out = gears(GEAR_HEADER, &header).unwrap();
+        assert_eq!(out.len(), header.len());
+        assert_eq!(out[..156], header[..156]);
+        assert!(out[156..].iter().all(|&byte| byte == 0));
+        assert_eq!(gears(GEAR_HEADER, &out).unwrap(), out);
+    }
+
+    #[test]
+    fn gears_texture_rejects_anything_but_bc7_with_its_mip_levels() {
+        let dds = gear_dds();
+        let cases = [
+            ("magic", changed(&dds, &[(0, u32::from_le_bytes(*b"DDSX"))])),
+            ("header size", changed(&dds, &[(4, 128)])),
+            (
+                "legacy format",
+                changed(&dds, &[(84, u32::from_le_bytes(*b"DXT5"))]),
+            ),
+            ("BC1", changed(&dds, &[(128, 71)])),
+            ("3D texture", changed(&dds, &[(132, 4)])),
+            ("texture array", changed(&dds, &[(140, 2)])),
+            ("more mips than the size allows", changed(&dds, &[(28, 5)])),
+            ("no mips", changed(&dds, &[(28, 0)])),
+            ("wider", changed(&dds, &[(16, 12)])),
+            ("one block short", dds[..dds.len() - 16].to_vec()),
+            ("one block extra", [&dds[..], &[0; 16]].concat()),
+            ("cut inside a block", dds[..dds.len() - 1].to_vec()),
+            ("header only", dds[..148].to_vec()),
+            ("cut header", dds[..100].to_vec()),
+        ];
+        for (case, bytes) in cases {
+            let err = gears(GEAR, &bytes).unwrap_err().to_string();
+            assert!(err.starts_with(GEAR), "{case}: {err}");
+            assert!(
+                err.ends_with("This game version is not supported yet. Turn off Gears in \"Hide loading screen art\" or wait for a tiny-poe2smoother update"),
+                "{case}: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn gears_preview_rejects_anything_but_the_texture_last_mips_as_rgba() {
+        let header = gear_header();
+        let short = {
+            let mut bytes = header[..header.len() - 4].to_vec();
+            put(&mut bytes, 20, 208);
+            bytes
+        };
+        let cases = [
+            ("version", changed(&header, &[(0, 4)])),
+            ("width", changed(&header, &[(4, 16)])),
+            ("mips", changed(&header, &[(12, 3)])),
+            ("preview length", changed(&header, &[(20, 211)])),
+            (".dds length", changed(&header, &[(24, 276)])),
+            (
+                "preview magic",
+                changed(&header, &[(28, u32::from_le_bytes(*b"DDSX"))]),
+            ),
+            ("preview header size", changed(&header, &[(32, 128)])),
+            ("pitch", changed(&header, &[(48, 20)])),
+            (
+                "compressed",
+                changed(&header, &[(108, 0x4), (112, u32::from_le_bytes(*b"DXT1"))]),
+            ),
+            ("24 bits", changed(&header, &[(116, 24)])),
+            ("BGRA", changed(&header, &[(120, 0xff_0000), (128, 0xff)])),
+            (
+                "not a mip of the texture",
+                changed(&header, &[(40, 2), (44, 2), (48, 8)]),
+            ),
+            ("preview mips", changed(&header, &[(56, 2)])),
+            ("one pixel short", short),
+            ("cut header", header[..100].to_vec()),
+            ("empty", Vec::new()),
+        ];
+        for (case, bytes) in cases {
+            let err = gears(GEAR_HEADER, &bytes).unwrap_err().to_string();
+            assert!(err.starts_with(GEAR_HEADER), "{case}: {err}");
+            assert!(
+                err.contains("not supported yet. Turn off Gears"),
+                "{case}: {err}"
+            );
+        }
     }
 
     #[test]
