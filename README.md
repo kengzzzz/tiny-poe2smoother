@@ -36,7 +36,7 @@ To change settings later, change them and click **Apply** again. To undo everyth
 - **See clearly**: no fog, weather, screen filters, or corpses, and brighter dark areas.
 - **Fewer effects**: fewer skill and monster effects and no MTX effects, with lists of what to keep.
 - **More FPS**: no shadows, particles, or lighting extras, and a mode that hides the world but keeps the UI.
-- **Map and camera**: farther zoom, minimap reveal with custom colors, monster and object markers, and no Atlas fog.
+- **Map and camera**: farther zoom, minimap reveal with custom colors, monster and object markers, highlighted Atlas nodes, and no Atlas fog.
 - **Items and UI**: colored mod text, shorter mod lines, always visible health bars, and loading screens without art.
 - **Sound**: mute effect sounds, or only skill or monster sounds.
 

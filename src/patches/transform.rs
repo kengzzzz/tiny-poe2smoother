@@ -1,6 +1,8 @@
+use super::atlas_nodes::{AtlasPlan, atlas_nodes};
 use super::catalog::{PatchId, PatchOptions, patch_info};
 use super::client_strings::compact_mod_lines;
 use super::color_mods::ColorMatcher;
+use super::dds::{blank_preview, blank_texture};
 use super::effect_skills::{EffectLevel, EffectsFilter};
 use super::minimap::{MinimapStyle, recolor, reveal_floor};
 use super::monster_icons::{MonsterIconStyle, MonsterPlan, monster_scripts};
@@ -75,13 +77,6 @@ const LOADING_SCREEN_ELEMENTS: &[(Option<&str>, &str, &str)] = &[
     (Some("tip"), "loading_screen_tip_label", "Label"),
     (Some("area_name"), "loading_screen_area_name", "Label"),
 ];
-const DDS_HEADER_LEN: usize = 128;
-const PREVIEW_AT: usize = 28;
-const DX10_DDS_HEADER_LEN: usize = 148;
-const DXGI_BC7: [u32; 2] = [98, 99];
-// BC7 mode 6 with every endpoint, p-bit and index at zero decodes to transparent black.
-const TRANSPARENT_BC7_BLOCK: [u8; 16] = [0x40, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
-const RGBA_MASKS: [u32; 4] = [0xff, 0xff00, 0xff_0000, 0xff00_0000];
 const TOWN_PORTALS_PREFIX: &str = "metadata/effects/microtransactions/town_portals/";
 static DEFAULT_OPTIONS: PatchOptions = PatchOptions::new();
 
@@ -94,6 +89,8 @@ pub(super) struct TransformCtx<'a> {
     pub monsters: Option<&'a MonsterPlan>,
     /// `None` when object icons aren't selected.
     pub objects: Option<&'a ObjectPlan>,
+    /// `None` when Atlas nodes aren't selected.
+    pub atlas: Option<&'a AtlasPlan<'a>>,
     pub options: &'a PatchOptions,
     pub color: Option<&'a ColorMatcher>,
     /// `None` means every folder is Reduced.
@@ -108,6 +105,7 @@ impl Default for TransformCtx<'_> {
             monster_icons: &MonsterIconStyle::DEFAULT,
             monsters: None,
             objects: None,
+            atlas: None,
             options: &DEFAULT_OPTIONS,
             color: None,
             effects: None,
@@ -171,6 +169,9 @@ pub(super) fn transform(
             |plan| monster_scripts(path, bytes, ctx.options, ctx.monster_icons, plan),
         ),
         PatchId::ObjectIcons => object_icons(path, bytes, ctx.objects),
+        PatchId::AtlasNodes => ctx
+            .atlas
+            .map_or_else(|| Ok(bytes.to_vec()), |plan| atlas_nodes(path, bytes, plan)),
         PatchId::BlackScreen => black_screen(bytes),
         PatchId::LoadingScreen => loading_screen(path, bytes, ctx.options),
     }
@@ -440,10 +441,10 @@ fn monster_hp_bar(bytes: &[u8]) -> Result<Vec<u8>> {
 
 fn loading_screen(path: &str, bytes: &[u8], options: &PatchOptions) -> Result<Vec<u8>> {
     if ends_with_path_ci(path, ".dds") {
-        return blank_bc7_texture(path, bytes);
+        return blank_texture(bytes).map_err(|problem| gears_unsupported(path, problem));
     }
     if ends_with_path_ci(path, ".dds.header") {
-        return blank_texture_preview(path, bytes);
+        return blank_preview(bytes).map_err(|problem| gears_unsupported(path, problem));
     }
     let mut text = decode_utf16(bytes)?;
     for &(option, id, kind) in LOADING_SCREEN_ELEMENTS {
@@ -499,114 +500,6 @@ pub(super) fn gears_unsupported(path: &str, problem: &str) -> anyhow::Error {
          This game version is not supported yet. Turn off Gears in \"{}\" or wait for a tiny-poe2smoother update",
         patch_info(PatchId::LoadingScreen).title
     )
-}
-
-fn blank_bc7_texture(path: &str, bytes: &[u8]) -> Result<Vec<u8>> {
-    let Some((header, blocks)) = bytes.split_at_checked(DX10_DDS_HEADER_LEN) else {
-        return Err(gears_unsupported(path, "is not a DDS texture"));
-    };
-    let field = |at| le_u32(header, at);
-    if &header[..4] != b"DDS " || field(4) != 124 {
-        return Err(gears_unsupported(path, "is not a DDS texture"));
-    }
-    if &header[84..88] != b"DX10"
-        || !DXGI_BC7.contains(&field(128))
-        || field(132) != 3
-        || field(140) != 1
-    {
-        return Err(gears_unsupported(path, "is not a BC7 texture"));
-    }
-    if blocks.len() % 16 != 0 || bc7_len(field(16), field(12), field(28)) != Some(blocks.len()) {
-        return Err(gears_unsupported(
-            path,
-            "does not hold the mip levels its header lists",
-        ));
-    }
-    let mut out = bytes.to_vec();
-    out[DX10_DDS_HEADER_LEN..]
-        .as_chunks_mut::<16>()
-        .0
-        .fill(TRANSPARENT_BC7_BLOCK);
-    Ok(out)
-}
-
-fn blank_texture_preview(path: &str, bytes: &[u8]) -> Result<Vec<u8>> {
-    let Some((header, pixels)) = bytes.split_at_checked(PREVIEW_AT + DDS_HEADER_LEN) else {
-        return Err(gears_unsupported(path, "no longer describes a BC7 texture"));
-    };
-    let field = |at| le_u32(header, at);
-    // The game's prefix: version, width, height, mips, format code, preview length, .dds length.
-    let (version, width, height, mips) = (field(0), field(4), field(8), field(12));
-    let (preview_len, dds_len) = (field(20) as usize, field(24) as usize);
-    let describes_texture = version == 3
-        && preview_len == bytes.len() - PREVIEW_AT
-        && bc7_len(width, height, mips)
-            .and_then(|len| len.checked_add(DX10_DDS_HEADER_LEN))
-            .is_some_and(|len| len == dds_len);
-    if !describes_texture {
-        return Err(gears_unsupported(path, "no longer describes a BC7 texture"));
-    }
-    let preview = |at| field(PREVIEW_AT + at);
-    let (preview_height, preview_width, preview_mips) = (preview(12), preview(16), preview(28));
-    let is_rgba = &header[PREVIEW_AT..PREVIEW_AT + 4] == b"DDS "
-        && preview(4) == 124
-        && preview_width.checked_mul(4) == Some(preview(20))
-        && preview(76) == 32
-        && preview(80) == 0x41
-        && preview(84) == 0
-        && preview(88) == 32
-        && (0..4).all(|mask| preview(92 + 4 * mask) == RGBA_MASKS[mask]);
-    let is_last_mips = mips.checked_sub(preview_mips).is_some_and(|skipped| {
-        let level = |size: u32| size.checked_shr(skipped).unwrap_or(0).max(1);
-        level(width) == preview_width && level(height) == preview_height
-    });
-    if !is_rgba
-        || !is_last_mips
-        || rgba_len(preview_width, preview_height, preview_mips) != Some(pixels.len())
-    {
-        return Err(gears_unsupported(
-            path,
-            "no longer holds an uncompressed preview of the texture",
-        ));
-    }
-    let mut out = bytes.to_vec();
-    out[PREVIEW_AT + DDS_HEADER_LEN..].fill(0);
-    Ok(out)
-}
-
-fn le_u32(bytes: &[u8], at: usize) -> u32 {
-    u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]])
-}
-
-fn bc7_len(width: u32, height: u32, mips: u32) -> Option<usize> {
-    mip_chain_len(width, height, mips, |width, height| {
-        width.div_ceil(4) * height.div_ceil(4) * 16
-    })
-}
-
-fn rgba_len(width: u32, height: u32, mips: u32) -> Option<usize> {
-    mip_chain_len(width, height, mips, |width, height| width * height * 4)
-}
-
-fn mip_chain_len(
-    width: u32,
-    height: u32,
-    mips: u32,
-    level_len: impl Fn(u128, u128) -> u128,
-) -> Option<usize> {
-    let levels = width.max(height).bit_width();
-    if width == 0 || height == 0 || mips == 0 || mips > levels {
-        return None;
-    }
-    let total: u128 = (0..mips)
-        .map(|level| {
-            level_len(
-                u128::from((width >> level).max(1)),
-                u128::from((height >> level).max(1)),
-            )
-        })
-        .sum();
-    usize::try_from(total).ok()
 }
 
 fn ui_block(lines: &[&str], at: usize) -> Option<(usize, usize)> {
@@ -1463,7 +1356,11 @@ SoundEvents {}\r\n}";
         assert_eq!(out[..148], dds[..148]);
         let (blocks, rest) = out[148..].as_chunks::<16>();
         assert_eq!((blocks.len(), rest.len()), (7, 0));
-        assert!(blocks.iter().all(|block| *block == TRANSPARENT_BC7_BLOCK));
+        assert!(
+            blocks
+                .iter()
+                .all(|block| *block == super::super::dds::TRANSPARENT_BC7_BLOCK)
+        );
         assert_eq!(gears(GEAR, &out).unwrap(), out);
 
         let srgb = changed(&dds, &[(128, 99)]);

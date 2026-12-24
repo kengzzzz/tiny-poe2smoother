@@ -9,7 +9,7 @@ use super::theme::{self, palette};
 use super::widgets::{self, count_label, small_action};
 use crate::{ColorRowRef, EffectsEditorTab, GuiApp};
 
-const COLOR_ROW_HEIGHT: f32 = 26.0;
+pub(super) const COLOR_ROW_HEIGHT: f32 = 26.0;
 /// Card margins and strokes, the gap and button row under every list, and room to the window edge.
 const DIALOG_RESERVED_HEIGHT: f32 = 2.0 * 21.0 + 6.0 + 10.0 + 34.0 + 2.0 * 12.0;
 /// A list dialog's height from its top to the end of its list on a tall window. It gives the
@@ -730,7 +730,7 @@ fn shown_kept(shown: usize, kept: usize) -> String {
 }
 
 /// A list only matters while its setting is on, so say so and offer to turn it on.
-fn off_banner(app: &mut GuiApp, ui: &mut egui::Ui, patch: PatchId, off: bool) {
+pub(super) fn off_banner(app: &mut GuiApp, ui: &mut egui::Ui, patch: PatchId, off: bool) {
     if !off {
         return;
     }
@@ -742,7 +742,7 @@ fn off_banner(app: &mut GuiApp, ui: &mut egui::Ui, patch: PatchId, off: bool) {
     ui.add_space(8.0);
 }
 
-fn draw_effects_list_header<L, R>(
+pub(super) fn draw_effects_list_header<L, R>(
     ui: &mut egui::Ui,
     add_left: impl FnOnce(&mut egui::Ui) -> L,
     add_right: impl FnOnce(&mut egui::Ui) -> R,
@@ -823,7 +823,7 @@ fn monster_context_label(context: &str) -> String {
 /// A list takes what the rows above it leave of a fixed body height. Banners, status rows and
 /// notices then come and go without resizing the centered dialog. Only a list at its floor, on a
 /// very short window, lets the dialog grow.
-fn list_max_height(ui: &egui::Ui) -> f32 {
+pub(super) fn list_max_height(ui: &egui::Ui) -> f32 {
     let above = ui.cursor().min.y - ui.max_rect().min.y;
     let body =
         (ui.ctx().content_rect().height() - DIALOG_RESERVED_HEIGHT).min(DIALOG_MAX_BODY_HEIGHT);

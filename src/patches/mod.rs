@@ -1,9 +1,11 @@
 mod apply;
+mod atlas_nodes;
 mod catalog;
 mod client_strings;
 mod color_mods;
 #[doc(hidden)]
 pub mod datc64;
+mod dds;
 mod effect_dependencies;
 mod effect_skills;
 mod minimap;
@@ -17,6 +19,7 @@ mod text;
 mod transform;
 
 pub use apply::compute_patch_set;
+pub use atlas_nodes::{AtlasHighlight, AtlasNode, load_atlas_nodes};
 pub use catalog::{
     PatchChange, PatchId, PatchInfo, PatchOption, PatchOptions, PatchParams, PatchSet, ProfileInfo,
     SAVED_SETTINGS_VERSION, all_patches, all_profiles, parse_patch, parse_saved_patches,

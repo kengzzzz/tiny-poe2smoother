@@ -34,11 +34,14 @@ pub enum ObjectKind {
     Delirium,
     Ritual,
     Supplies,
+    VaalBeacons,
+    BossRooms,
+    Landmarks,
     Quest,
 }
 
 impl ObjectKind {
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 16] = [
         Self::Checkpoints,
         Self::Waypoints,
         Self::Exits,
@@ -51,6 +54,9 @@ impl ObjectKind {
         Self::Delirium,
         Self::Ritual,
         Self::Supplies,
+        Self::VaalBeacons,
+        Self::BossRooms,
+        Self::Landmarks,
         Self::Quest,
     ];
 
@@ -69,6 +75,9 @@ impl ObjectKind {
             Self::Delirium => "delirium",
             Self::Ritual => "ritual",
             Self::Supplies => "supplies",
+            Self::VaalBeacons => "vaal_beacons",
+            Self::BossRooms => "boss_rooms",
+            Self::Landmarks => "landmarks",
             Self::Quest => "quest",
         }
     }
@@ -93,6 +102,9 @@ pub struct ObjectIconStyle {
     pub delirium: MarkerIcon,
     pub ritual: MarkerIcon,
     pub supplies: MarkerIcon,
+    pub vaal_beacons: MarkerIcon,
+    pub boss_rooms: MarkerIcon,
+    pub landmarks: MarkerIcon,
     pub quest: MarkerIcon,
 }
 
@@ -114,6 +126,10 @@ impl ObjectIconStyle {
         delirium: small(IconColor::White, IconShape::Pentagon),
         ritual: small(IconColor::Red, IconShape::Circle),
         supplies: small(IconColor::Green, IconShape::Square),
+        vaal_beacons: small(IconColor::Red, IconShape::Cross),
+        // Same look as the game's generic boss room icon.
+        boss_rooms: MarkerIcon::new(IconSize::Large, IconColor::Red, IconShape::UpsideDownHouse),
+        landmarks: small(IconColor::Cyan, IconShape::UpsideDownHouse),
         quest: small(IconColor::Yellow, IconShape::UpsideDownHouse),
     };
 
@@ -131,6 +147,9 @@ impl ObjectIconStyle {
             ObjectKind::Delirium => &self.delirium,
             ObjectKind::Ritual => &self.ritual,
             ObjectKind::Supplies => &self.supplies,
+            ObjectKind::VaalBeacons => &self.vaal_beacons,
+            ObjectKind::BossRooms => &self.boss_rooms,
+            ObjectKind::Landmarks => &self.landmarks,
             ObjectKind::Quest => &self.quest,
         }
     }
@@ -149,6 +168,9 @@ impl ObjectIconStyle {
             ObjectKind::Delirium => &mut self.delirium,
             ObjectKind::Ritual => &mut self.ritual,
             ObjectKind::Supplies => &mut self.supplies,
+            ObjectKind::VaalBeacons => &mut self.vaal_beacons,
+            ObjectKind::BossRooms => &mut self.boss_rooms,
+            ObjectKind::Landmarks => &mut self.landmarks,
             ObjectKind::Quest => &mut self.quest,
         }
     }
@@ -270,11 +292,6 @@ const ROOTS: &[(ObjectKind, &str, &[Hook])] = &[
     (
         ObjectKind::Checkpoints,
         "metadata/miscellaneousobjects/checkpoints/checkpoint_endgame.ot",
-        &[],
-    ),
-    (
-        ObjectKind::Checkpoints,
-        "metadata/miscellaneousobjects/checkpoints/checkpoint_endgame_boss.ot",
         &[],
     ),
     (
@@ -493,6 +510,32 @@ const ROOTS: &[(ObjectKind, &str, &[Hook])] = &[
     (
         ObjectKind::Supplies,
         "metadata/chests/conquerors/supplieschestbase.ot",
+        &[],
+    ),
+    (
+        ObjectKind::VaalBeacons,
+        "metadata/miscellaneousobjects/leagueincursionnew/incursionpedestalencounter.ot",
+        &[],
+    ),
+    (
+        ObjectKind::BossRooms,
+        "metadata/miscellaneousobjects/bossroomminimapicon.ot",
+        &[],
+    ),
+    (
+        ObjectKind::BossRooms,
+        "metadata/miscellaneousobjects/bossroomminimapiconsecond.ot",
+        &[],
+    ),
+    // Most maps have no boss room object, only this checkpoint at the arena.
+    (
+        ObjectKind::BossRooms,
+        "metadata/miscellaneousobjects/checkpoints/checkpoint_endgame_boss.ot",
+        &[],
+    ),
+    (
+        ObjectKind::Landmarks,
+        "metadata/miscellaneousobjects/secretroomminimapicon.ot",
         &[],
     ),
 ];
@@ -1205,9 +1248,16 @@ fn is_quest_icon(name: &str) -> bool {
 /// Greyed out or finished icons, which the marker drops instead of copying.
 fn is_inactive(name: &str) -> bool {
     let name = name.to_ascii_lowercase();
-    ["inactive", "deactiv", "notactive", "finished"]
-        .iter()
-        .any(|word| name.contains(word))
+    [
+        "inactive",
+        "deactiv",
+        "notactive",
+        "finished",
+        "complete",
+        "grey",
+    ]
+    .iter()
+    .any(|word| name.contains(word))
 }
 
 const CLEAR: &str = "this.tps_obj_poll_on = 0; IfExists( this.tps_obj, () { this.tps_obj.HideMinimapIcon(); this.tps_obj.Delete(); this.tps_obj = null; } );";
@@ -2913,12 +2963,6 @@ mod tests {
             ),
             (
                 ObjectKind::Checkpoints,
-                "metadata/miscellaneousobjects/checkpoints/checkpoint_endgame_boss.ot",
-                checkpoint,
-                &[],
-            ),
-            (
-                ObjectKind::Checkpoints,
                 "metadata/miscellaneousobjects/checkpoints/checkpoint_incursion.ot",
                 checkpoint,
                 &[],
@@ -3176,6 +3220,36 @@ mod tests {
                 &[],
             ),
             (
+                ObjectKind::VaalBeacons,
+                "metadata/miscellaneousobjects/leagueincursionnew/incursionpedestalencounter.ot",
+                "LootFilterSmallRedCross",
+                &[],
+            ),
+            (
+                ObjectKind::BossRooms,
+                "metadata/miscellaneousobjects/bossroomminimapicon.ot",
+                "LootFilterLargeRedUpsideDownHouse",
+                &[],
+            ),
+            (
+                ObjectKind::BossRooms,
+                "metadata/miscellaneousobjects/bossroomminimapiconsecond.ot",
+                "LootFilterLargeRedUpsideDownHouse",
+                &[],
+            ),
+            (
+                ObjectKind::BossRooms,
+                "metadata/miscellaneousobjects/checkpoints/checkpoint_endgame_boss.ot",
+                "LootFilterLargeRedUpsideDownHouse",
+                &[],
+            ),
+            (
+                ObjectKind::Landmarks,
+                "metadata/miscellaneousobjects/secretroomminimapicon.ot",
+                "LootFilterSmallCyanUpsideDownHouse",
+                &[],
+            ),
+            (
                 ObjectKind::Ritual,
                 "metadata/misc/rune.ot",
                 "LootFilterSmallRedCircle",
@@ -3294,6 +3368,151 @@ mod tests {
         );
         assert!(strongboxes.targets(strongbox));
         assert!(!strongboxes.targets(SUPPLIES));
+    }
+
+    const VAAL_BEACON: &str =
+        "metadata/miscellaneousobjects/leagueincursionnew/incursionpedestalencounter.ot";
+    /// The parts of the game's file that touch the icon, the construction or the states.
+    const VAAL_BEACON_TEXT: &str = r#"version 3
+extends "nothing"
+
+BaseEvents
+{
+	server_only = true
+	on_construction_complete = { this.AddNamedTask( 'AnimatedHeightHull' ); globals.number_incursion_vaal_beacons_spawned += 1; }
+}
+
+StateMachine
+{
+	define_shared_checkpoint_state = "activated;"
+	per_player_quest_flag_state_open_1 = "IncursionPortalOpen"
+}
+
+MinimapIcon
+{
+	icon = "IncursionArchitectUpgrade"
+}
+
+client
+{
+	Render {}
+
+	StateMachine
+	{
+		on_or_create_state_activated_2 =
+		{
+			EnableTargetable();
+			PlayAnimation( ready_to_interact_01 );
+		}
+
+		on_or_create_state_activated_3 =
+		{
+			QueueAnimation( idle_01 );
+			SetMinimapIcon( IncursionEncounterComplete );
+		}
+	}
+
+	Functions
+	{
+		encounter_complete = { EnableTargetable(); }
+	}
+}
+"#;
+
+    #[test]
+    fn vaal_beacons_drop_the_marker_when_energised() {
+        let shrine = "metadata/miscellaneousobjects/leagueincursionnew/atzirishrineencounter.ot";
+        let files = [
+            (VAAL_BEACON, VAAL_BEACON_TEXT),
+            (
+                shrine,
+                "version 3\nextends \"nothing\"\n\nBaseEvents\n{\n}\n\nMinimapIcon\n{\n\ticon = \"IncursionArchitectUpgrade\"\n}\n",
+            ),
+        ];
+        let plan = plan_for(
+            &files,
+            &[ObjectKind::VaalBeacons],
+            &ObjectIconStyle::DEFAULT,
+        );
+        assert!(!plan.targets(shrine));
+
+        let out = patched(&plan, VAAL_BEACON, VAAL_BEACON_TEXT).replace("\r\n", "\n");
+        let (shared, client) = out.split_once("\nclient\n").unwrap();
+        assert_eq!(
+            shared,
+            VAAL_BEACON_TEXT.split_once("\nclient\n").unwrap().0,
+            "the shared part stays as shipped"
+        );
+        let client = collapsed(client);
+        assert!(client.contains("this.tps_obj.SetMinimapIcon( LootFilterSmallRedCross )"));
+        assert!(client.contains(
+            "on_or_create_state_activated_2 = { EnableTargetable(); PlayAnimation( ready_to_interact_01 ); }"
+        ), "{client}");
+        assert!(client.contains(
+            "SetMinimapIcon( IncursionEncounterComplete ); this.tps_obj_seen = 1; this.tps_obj_vis = 0; Call( tps_obj_sync ); }"
+        ), "{client}");
+        assert_eq!(client.matches("Functions {").count(), 1, "{client}");
+        assert_cleans_up(&collapsed(&out));
+        assert!(balanced(&out));
+    }
+
+    #[test]
+    fn boss_rooms_drop_the_marker_when_the_boss_dies() {
+        let generic = "metadata/miscellaneousobjects/bossroomminimapicon.ot";
+        let generic_text = "version 3\nextends \"nothing\"\n\nBaseEvents\n{\n\tserver_only = true\n}\n\nMinimapIcon\n{\n\ticon = \"LootFilterLargeRedUpsideDownHouse\"\n}\n\nStateMachine\n{\n\tdefine_shared_state = \"boss_dead;\"\n}\n\nclient\n{\n\tStateMachine\n\t{\n\t\ton_or_create_state_boss_dead_1 = { SetMinimapIcon( LootFilterLargeGreyUpsideDownHouse ); }\n\t}\n}\n";
+        let campaign = "metadata/monsters/crowbell/objects/bossroomminimapicon.ot";
+        let campaign_text = "version 3\nextends \"Metadata/MiscellaneousObjects/BossRoomMinimapIcon\"\n\nMinimapIcon\n{\n\ticon = \"CrowbellActive\"\n}\n\nclient\n{\n\tStateMachine\n\t{\n\t\ton_or_create_state_boss_dead_1 = { SetMinimapIcon( CrowbellInactive ); }\n\t}\n}\n";
+        let secret = "metadata/miscellaneousobjects/secretroomminimapicon.ot";
+        let files = [
+            (generic, generic_text),
+            (campaign, campaign_text),
+            (
+                secret,
+                "version 3\nextends \"nothing\"\n\nBaseEvents\n{\n}\n\nMinimapIcon\n{\n\ticon = 1\n}\n",
+            ),
+        ];
+        let plan = plan_for(&files, &[ObjectKind::BossRooms], &ObjectIconStyle::DEFAULT);
+        assert!(!plan.targets(secret));
+        for (path, text, dead) in [
+            (generic, generic_text, "LootFilterLargeGreyUpsideDownHouse"),
+            (campaign, campaign_text, "CrowbellInactive"),
+        ] {
+            let out = patched(&plan, path, text);
+            assert!(balanced(&out), "{path}");
+            let out = collapsed(&out);
+            assert!(out.contains(&format!(
+                "on_or_create_state_boss_dead_1 = {{ SetMinimapIcon( {dead} ); this.tps_obj_seen = 1; this.tps_obj_vis = 0; Call( tps_obj_sync ); }}"
+            )), "{out}");
+            assert_cleans_up(&out);
+        }
+    }
+
+    #[test]
+    fn landmarks_drop_the_marker_once_found() {
+        let base = "metadata/miscellaneousobjects/secretroomminimapicon.ot";
+        let second = "metadata/miscellaneousobjects/secretroomminimapicon2.ot";
+        let hut = "metadata/terrain/gallows/act1/1_4/objects/secretroomminimapicon.ot";
+        let hut_text = "version 3\nextends \"Metadata/MiscellaneousObjects/SecretRoomMinimapIcon2\"\n\nMinimapIcon\n{\n\ticon = \"OldForestWitchHutLandmarkActive\"\n}\n\nclient\n{\n\tStateMachine\n\t{\n\t\ton_or_create_state_secret_activated_1 = { SetMinimapIcon( OldForestWitchHutLandmarkInactive ); }\n\t}\n}\n";
+        let files = [
+            (
+                base,
+                "version 3\nextends \"nothing\"\n\nBaseEvents\n{\n\tserver_only = true\n}\n\nStateMachine\n{\n\tdefine_shared_state = \"secret_activated;\"\n}\n",
+            ),
+            (
+                second,
+                "version 3\nextends \"Metadata/MiscellaneousObjects/SecretRoomMinimapIcon\"\n",
+            ),
+            (hut, hut_text),
+        ];
+        let plan = plan_for(&files, &[ObjectKind::Landmarks], &ObjectIconStyle::DEFAULT);
+        let out = patched(&plan, hut, hut_text);
+        assert!(balanced(&out));
+        assert!(collapsed(&out).contains(
+            "SetMinimapIcon( OldForestWitchHutLandmarkInactive ); this.tps_obj_seen = 1; this.tps_obj_vis = 0; Call( tps_obj_sync ); }"
+        ), "{out}");
+        assert_cleans_up(&collapsed(&out));
+
+        assert!(!PatchOptions::new().enabled(PatchId::ObjectIcons, ObjectKind::Landmarks.key()));
     }
 
     const CHYME_RETURN: &str =

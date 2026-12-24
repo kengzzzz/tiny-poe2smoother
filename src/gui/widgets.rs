@@ -80,8 +80,11 @@ pub fn status_pill(ui: &mut egui::Ui, text: &str, color: egui::Color32) {
         });
 }
 
+pub const SWATCH_SIZE: f32 = 16.0;
+
 pub fn color_swatch(ui: &mut egui::Ui, color: egui::Color32, selected: bool) -> egui::Response {
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::click());
+    let (rect, response) =
+        ui.allocate_exact_size(egui::Vec2::splat(SWATCH_SIZE), egui::Sense::click());
     let painter = ui.painter();
     painter.rect_filled(rect.shrink(1.0), 4.0, color);
     if selected {

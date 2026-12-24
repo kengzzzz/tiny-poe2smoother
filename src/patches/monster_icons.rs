@@ -354,6 +354,22 @@ impl IconColor {
         Self::Purple,
     ];
 
+    pub const fn rgb(self) -> [u8; 3] {
+        match self {
+            Self::Red => [239, 68, 68],
+            Self::Green => [34, 197, 94],
+            Self::Blue => [59, 130, 246],
+            Self::Brown => [161, 98, 7],
+            Self::White => [248, 250, 252],
+            Self::Yellow => [250, 204, 21],
+            Self::Cyan => [34, 211, 238],
+            Self::Grey => [156, 163, 175],
+            Self::Orange => [249, 115, 22],
+            Self::Pink => [244, 114, 182],
+            Self::Purple => [168, 85, 247],
+        }
+    }
+
     pub const fn name(self) -> &'static str {
         match self {
             Self::Red => "Red",

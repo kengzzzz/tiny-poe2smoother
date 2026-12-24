@@ -10,14 +10,15 @@ use egui_kittest::kittest::{NodeT, Queryable, by};
 use tiny_poe2smoother::app::{AppStatus, PatchState, repair_steps};
 use tiny_poe2smoother::install::InstallLayout;
 use tiny_poe2smoother::patches::{
-    EffectLevel, EffectSkillCatalogEntry, IconColor, IconShape, IconSize, MarkerIcon, MinimapStyle,
-    MtxCatalogEntry, ObjectIconStyle, ObjectKind, PatchId, all_patches,
+    AtlasNode, EffectLevel, EffectSkillCatalogEntry, IconColor, IconShape, IconSize, MarkerIcon,
+    MinimapStyle, MtxCatalogEntry, ObjectIconStyle, ObjectKind, PatchId, all_patches,
 };
 
-use super::settings::GROUPS;
+use super::settings::{GROUPS, group_index};
 use super::theme;
 use crate::{
-    DEFAULT_INNER_SIZE, GuiApp, MIN_INNER_SIZE, effect_skill_catalog_rows, mtx_catalog_rows,
+    DEFAULT_INNER_SIZE, GuiApp, MIN_INNER_SIZE, atlas_catalog_rows, effect_skill_catalog_rows,
+    mtx_catalog_rows,
 };
 
 /// A folder that doesn't exist. A list load started by a click then fails at once, instead of
@@ -48,6 +49,7 @@ fn app() -> GuiApp {
             patch_state: PatchState::Clean,
             backup_owner: None,
             mtx_catalog: Vec::new(),
+            atlas_nodes: Ok(Vec::new()),
         }),
         ..GuiApp::default()
     }
@@ -151,6 +153,9 @@ fn nothing_runs_past_the_right_edge_at_min_size() {
         in_state(PatchState::PatchDamaged),
     ));
 
+    cases.push(("object list".to_string(), object_icons_open()));
+    cases.push(("atlas list".to_string(), atlas_open()));
+
     let right = f64::from(MIN[0]) + 0.5;
     let mut overflow = Vec::new();
     for (name, case) in cases {
@@ -252,6 +257,16 @@ fn list_dialogs_keep_their_frame_after_turn_on() {
         |app| app.show_effects_editor = true,
         |app| app.show_effects_editor = false,
     );
+    assert_turn_on_keeps_the_frame(
+        PatchId::ObjectIcons,
+        |app| app.show_object_list = true,
+        |app| app.show_object_list = false,
+    );
+    assert_turn_on_keeps_the_frame(
+        PatchId::AtlasNodes,
+        |app| app.show_atlas_list = true,
+        |app| app.show_atlas_list = false,
+    );
 }
 
 #[test]
@@ -318,23 +333,24 @@ fn apply_confirm_rows_show_every_group_to_keyboard_and_screen_readers() {
         },
         MIN,
     );
-    harness.get_by_label("Apply 21 settings?");
+    harness.get_by_label("Apply 22 settings?");
     for (title, count, first) in [
         ("See clearly", 5, "Remove fog and weather"),
         ("Fewer effects", 2, "Reduce skill and monster effects"),
         ("More FPS", 4, "Remove shadows"),
-        ("Map and camera", 5, "Zoom out farther"),
+        ("Map and camera", 6, "Zoom out farther"),
         ("Items and UI", 4, "Color mod text"),
         ("Sound", 1, "Mute all effect sounds"),
     ] {
         harness.get(by().label_contains(&format!("{title}, {count}: {first}")));
     }
     harness
-        .get(by().label_contains("Map and camera, 5: Zoom out farther, Reveal the minimap"))
+        .get(by().label_contains("Map and camera, 6: Zoom out farther, Reveal the minimap"))
         .focus();
     harness.run_steps(4);
     harness.get_by_label("Mark objects on the minimap");
     harness.get_by_label("Remove Atlas fog");
+    harness.get_by_label("Highlight Atlas nodes");
 }
 
 fn in_state(patch_state: PatchState) -> GuiApp {
@@ -769,6 +785,7 @@ fn monster_icon_picker_closes_when_the_patch_turns_off() {
 fn object_icons_open() -> GuiApp {
     let mut app = monster_icons_open();
     app.selected_patches.insert(PatchId::ObjectIcons);
+    app.show_object_list = true;
     app
 }
 
@@ -787,9 +804,14 @@ fn each_object_icon_button_edits_only_its_own_kind() {
         (ObjectKind::Delirium, "Delirium icon"),
         (ObjectKind::Ritual, "Ritual icon"),
         (ObjectKind::Supplies, "Supply chests icon"),
+        (ObjectKind::VaalBeacons, "Vaal beacons icon"),
+        (ObjectKind::BossRooms, "Boss rooms icon"),
+        (ObjectKind::Landmarks, "Landmarks icon"),
         (ObjectKind::Quest, "Quest objects icon"),
     ] {
-        let mut harness = harness(object_icons_open(), DEFAULT);
+        let mut app = object_icons_open();
+        app.objects_search = button.trim_end_matches(" icon").to_string();
+        let mut harness = harness(app, DEFAULT);
         harness.get_by_label(button).click();
         harness.run_steps(4);
         let shape = if ObjectIconStyle::DEFAULT.get(kind).shape == IconShape::Moon {
@@ -815,59 +837,217 @@ fn each_object_icon_button_edits_only_its_own_kind() {
 }
 
 #[test]
-fn object_icon_picker_closes_when_the_patch_turns_off() {
+fn object_icon_picker_closes_with_its_list() {
     let mut harness = harness(object_icons_open(), DEFAULT);
     harness.get_by_label("Ritual icon").click();
     harness.run_steps(4);
     assert!(harness.query_by_label("Kite").is_some());
-    harness
-        .state_mut()
-        .selected_patches
-        .remove(&PatchId::ObjectIcons);
+    harness.state_mut().show_object_list = false;
     harness.run_steps(4);
+    assert!(harness.query_by_label("Kite").is_none());
+    harness.state_mut().show_object_list = true;
+    harness.run_steps(4);
+    assert!(harness.query_by_label("Ritual icon").is_some());
     assert!(harness.query_by_label("Kite").is_none());
 }
 
 #[test]
-fn object_icon_buttons_line_up_and_fit_the_window() {
-    let columns = [
-        &[
-            "Checkpoints icon",
-            "Essences icon",
-            "Breaches icon",
-            "Delirium icon",
-            "Quest objects icon",
-        ][..],
-        &[
-            "Waypoints icon",
-            "Strongboxes icon",
-            "Abyss icon",
-            "Ritual icon",
-        ],
-        &[
-            "Exits icon",
-            "Shrines icon",
-            "Expedition icon",
-            "Supply chests icon",
-        ],
-    ];
+fn object_list_rows_line_up_and_fit_the_window() {
     for size in [MIN, DEFAULT] {
         let harness = harness(object_icons_open(), size);
-        for column in columns {
-            let lefts: Vec<f32> = column
-                .iter()
-                .map(|label| rect(&harness, label).left())
-                .collect();
+        let first = rect(&harness, "Checkpoints icon");
+        assert!(inside(first, size), "{first:?} in {size:?}");
+        for label in ["Waypoints icon", "Strongboxes icon", "Delirium icon"] {
+            let rect = rect(&harness, label);
             assert!(
-                lefts.iter().all(|left| (left - lefts[0]).abs() < 0.5),
-                "{size:?} {column:?} {lefts:?}"
+                same(rect.left(), first.left()) && inside(rect, size),
+                "{label} at {rect:?} in {size:?}"
             );
         }
-        for label in columns[2] {
-            let rect = rect(&harness, label);
-            assert!(rect.right() <= size[0], "{label} at {rect:?} in {size:?}");
+        assert!(inside(rect(&harness, "Mark shown"), size));
+    }
+}
+
+#[test]
+fn object_list_searches_and_marks_what_it_shows() {
+    let mut app = object_icons_open();
+    app.objects_search = "temple".to_string();
+    let mut harness = harness(app, DEFAULT);
+    assert!(harness.query_by_label("Vaal beacons").is_some());
+    assert!(harness.query_by_label("Shrines").is_none());
+    let marked = |harness: &Harness<'_, GuiApp>, kind: ObjectKind| {
+        harness
+            .state()
+            .options
+            .enabled(PatchId::ObjectIcons, kind.key())
+    };
+    harness.get_by_label("Unmark shown").click();
+    harness.run_steps(2);
+    assert!(!marked(&harness, ObjectKind::VaalBeacons));
+    assert!(marked(&harness, ObjectKind::Shrines));
+    harness.get_by_label("Vaal beacons").click();
+    harness.run_steps(2);
+    assert!(marked(&harness, ObjectKind::VaalBeacons));
+
+    harness.state_mut().objects_search.clear();
+    harness.run_steps(2);
+    harness.get_by_label("Unmark shown").click();
+    harness.run_steps(2);
+    assert!(
+        !harness
+            .state()
+            .selected_patches
+            .contains(&PatchId::ObjectIcons),
+        "marking nothing turns the setting off"
+    );
+    assert!(harness.query_by_label("Turn on").is_some());
+}
+
+#[test]
+fn both_map_lists_open_from_their_row_and_the_sidebar() {
+    let open = |app: &GuiApp| (app.show_object_list, app.show_atlas_list);
+    for (button, opened) in [
+        ("Objects to mark", (true, false)),
+        ("Atlas nodes", (false, true)),
+    ] {
+        for at in [0, 1] {
+            let mut app = app();
+            app.active_group = group_index("map-camera").unwrap();
+            let mut harness = harness(app, LARGE);
+            harness
+                .get_all_by_label(button)
+                .nth(at)
+                .unwrap_or_else(|| panic!("{button} {at}"))
+                .click();
+            harness.run_steps(8);
+            assert_eq!(open(harness.state()), opened, "{button} {at}");
+            harness.get_by_label("Close").click();
+            harness.run_steps(4);
+            assert_eq!(open(harness.state()), (false, false), "{button} {at}");
         }
     }
+}
+
+fn atlas_open() -> GuiApp {
+    let node = |id: &str, name: &str, also: &[&str]| AtlasNode {
+        id: id.to_string(),
+        name: name.to_string(),
+        also: also.iter().map(|name| (*name).to_string()).collect(),
+    };
+    let mut app = app();
+    app.selected_patches.insert(PatchId::AtlasNodes);
+    app.show_atlas_list = true;
+    app.atlas_catalog = atlas_catalog_rows(&[
+        node("Breach", "Breach", &[]),
+        node("DeliriumGigaMirror", "Grand Mirror", &[]),
+        node("SanctifiedBoss", "Immured Fury", &[]),
+        node(
+            "ConquerorsKarui",
+            "Karui Militia",
+            &["Karui Scouts", "Karui Uprising", "Karui Invasion"],
+        ),
+        node("AbyssOverrun", "Overrun by the Abyssal", &[]),
+        node("PlayerSubmittedHideout", "Player Hideout", &[]),
+        node("FortressTower", "Precursor Tower", &[]),
+    ]);
+    app
+}
+
+#[test]
+fn atlas_list_starts_with_the_default_nodes_and_fits_the_window() {
+    for size in [MIN, DEFAULT] {
+        let harness = harness(atlas_open(), size);
+        assert!(harness.query_by_label("7 shown, 4 highlighted").is_some());
+        for label in ["Precursor Tower", "Cyan", "Purple", "Highlight shown"] {
+            let rect = rect(&harness, label);
+            assert!(inside(rect, size), "{label} at {rect:?} in {size:?}");
+        }
+    }
+}
+
+#[test]
+fn atlas_colors_sit_right_of_the_count() {
+    for size in [MIN, DEFAULT] {
+        let harness = harness(atlas_open(), size);
+        let count = rect(&harness, "7 shown, 4 highlighted");
+        let label = rect(&harness, "Color");
+        let (first, last) = (rect(&harness, "Red"), rect(&harness, "Purple"));
+        assert!(
+            count.right() < label.left()
+                && label.right() < first.left()
+                && first.left() < last.left(),
+            "{count:?} {label:?} {first:?} {last:?}"
+        );
+        assert!(same(last.right(), dialog_search(&harness).right()));
+    }
+}
+
+#[test]
+fn atlas_list_opens_with_picked_nodes_first_and_keeps_rows_in_place() {
+    let mut app = atlas_open();
+    app.open_atlas_list();
+    let mut harness = harness(app, DEFAULT);
+    let tops = |harness: &Harness<'_, GuiApp>| {
+        [
+            "Grand Mirror",
+            "Immured Fury",
+            "Overrun by the Abyssal",
+            "Player Hideout",
+            "Breach",
+            "Karui Militia",
+            "Precursor Tower",
+        ]
+        .map(|name| rect(harness, name).top())
+    };
+    let opened = tops(&harness);
+    assert!(opened.is_sorted(), "{opened:?}");
+    harness.get_by_label("Breach").click();
+    harness.get_by_label("Grand Mirror").click();
+    harness.run_steps(4);
+    assert!(harness.state().atlas.nodes.contains("Breach"));
+    assert_eq!(tops(&harness), opened);
+}
+
+#[test]
+fn atlas_list_searches_shared_names_and_edits_only_what_it_shows() {
+    let mut app = atlas_open();
+    app.atlas_search = "scouts".to_string();
+    let mut harness = harness(app, DEFAULT);
+    assert!(harness.query_by_label("Breach").is_none());
+    harness.get_by_label("Highlight shown").click();
+    harness.run_steps(2);
+    let nodes = &harness.state().atlas.nodes;
+    assert!(nodes.contains("ConquerorsKarui") && !nodes.contains("Breach"));
+    assert_eq!(nodes.len(), 5);
+
+    harness.state_mut().atlas_search.clear();
+    harness.run_steps(2);
+    harness.get_by_label("Breach").click();
+    harness.get_by_label("Yellow").click();
+    harness.run_steps(2);
+    assert!(harness.state().atlas.nodes.contains("Breach"));
+    assert_eq!(harness.state().atlas.color, IconColor::Yellow);
+    harness.get_by_label("Clear shown").click();
+    harness.run_steps(2);
+    assert!(harness.state().atlas.nodes.is_empty());
+    assert!(
+        harness
+            .query_by_label("7 shown, none highlighted")
+            .is_some()
+    );
+}
+
+#[test]
+fn atlas_list_says_when_the_game_list_is_unreadable() {
+    let mut app = atlas_open();
+    app.atlas_catalog.clear();
+    app.atlas_error = Some("changed layout".to_string());
+    let harness = harness(app, DEFAULT);
+    assert!(
+        harness
+            .query_by_label("This game version's list could not be read.")
+            .is_some()
+    );
 }
 
 #[test]

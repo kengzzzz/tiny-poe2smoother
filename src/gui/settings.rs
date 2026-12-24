@@ -109,9 +109,13 @@ pub const GROUPS: &[Group] = &[
             ),
             whole(
                 PatchId::ObjectIcons,
-                "minimap object icons markers checkpoints waypoints exits essences strongboxes shrines breaches abyss expedition delirium ritual supplies supply chests conquerors quest",
+                "minimap object icons markers checkpoints waypoints exits essences strongboxes shrines breaches abyss expedition delirium ritual supplies supply chests conquerors vaal beacons temple atziri incursion boss rooms arenas landmarks secret rooms quest",
             ),
             whole(PatchId::AtlasFog, "atlas fog of war"),
+            whole(
+                PatchId::AtlasNodes,
+                "atlas nodes maps color player hideouts grand mirror immured fury abyssal towers citadels",
+            ),
         ],
     },
     Group {
@@ -580,6 +584,9 @@ mod tests {
         assert_eq!(hits("black screen"), ["Hide the world"]);
         assert_eq!(hits("corpse"), ["Remove corpses"]);
         assert!(hits("supply").contains(&"Mark objects on the minimap"));
+        assert!(hits("vaal temple").contains(&"Mark objects on the minimap"));
+        assert!(hits("boss room").contains(&"Mark objects on the minimap"));
+        assert!(hits("secret room").contains(&"Mark objects on the minimap"));
         assert!(hits("nothing like this").is_empty());
     }
 }

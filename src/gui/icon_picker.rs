@@ -13,19 +13,8 @@ const GRID_WIDTH: f32 =
 const OUTLINE: egui::Color32 = egui::Color32::from_rgb(5, 7, 11);
 
 pub const fn color32(color: IconColor) -> egui::Color32 {
-    match color {
-        IconColor::Red => egui::Color32::from_rgb(239, 68, 68),
-        IconColor::Green => egui::Color32::from_rgb(34, 197, 94),
-        IconColor::Blue => egui::Color32::from_rgb(59, 130, 246),
-        IconColor::Brown => egui::Color32::from_rgb(161, 98, 7),
-        IconColor::White => egui::Color32::from_rgb(248, 250, 252),
-        IconColor::Yellow => egui::Color32::from_rgb(250, 204, 21),
-        IconColor::Cyan => egui::Color32::from_rgb(34, 211, 238),
-        IconColor::Grey => egui::Color32::from_rgb(156, 163, 175),
-        IconColor::Orange => egui::Color32::from_rgb(249, 115, 22),
-        IconColor::Pink => egui::Color32::from_rgb(244, 114, 182),
-        IconColor::Purple => egui::Color32::from_rgb(168, 85, 247),
-    }
+    let [r, g, b] = color.rgb();
+    egui::Color32::from_rgb(r, g, b)
 }
 
 const fn preview_size(size: IconSize) -> f32 {
@@ -127,26 +116,7 @@ fn picker(ui: &mut egui::Ui, icon: &mut MarkerIcon) -> bool {
     changed |= size_control(ui, icon);
     ui.add_space(4.0);
     ui.label(theme::caption_text("Color"));
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 7.0;
-        for color in IconColor::ALL {
-            let selected = icon.color == color;
-            let response = widgets::color_swatch(ui, color32(color), selected);
-            let enabled = ui.is_enabled();
-            response.widget_info(|| {
-                egui::WidgetInfo::selected(
-                    egui::accesskit::Role::RadioButton,
-                    enabled,
-                    selected,
-                    color.name(),
-                )
-            });
-            if response.on_hover_text(color.name()).clicked() {
-                icon.color = color;
-                changed = true;
-            }
-        }
-    });
+    changed |= color_row(ui, &mut icon.color);
     ui.add_space(4.0);
     ui.label(theme::caption_text("Shape"));
     egui::Grid::new("shapes")
@@ -164,6 +134,35 @@ fn picker(ui: &mut egui::Ui, icon: &mut MarkerIcon) -> bool {
                 }
             }
         });
+    changed
+}
+
+const COLOR_SPACING: f32 = 7.0;
+pub const COLOR_ROW_WIDTH: f32 =
+    IconColor::ALL.len() as f32 * (widgets::SWATCH_SIZE + COLOR_SPACING) - COLOR_SPACING;
+
+pub fn color_row(ui: &mut egui::Ui, current: &mut IconColor) -> bool {
+    let mut changed = false;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = COLOR_SPACING;
+        for color in IconColor::ALL {
+            let selected = *current == color;
+            let response = widgets::color_swatch(ui, color32(color), selected);
+            let enabled = ui.is_enabled();
+            response.widget_info(|| {
+                egui::WidgetInfo::selected(
+                    egui::accesskit::Role::RadioButton,
+                    enabled,
+                    selected,
+                    color.name(),
+                )
+            });
+            if response.on_hover_text(color.name()).clicked() {
+                *current = color;
+                changed = true;
+            }
+        }
+    });
     changed
 }
 

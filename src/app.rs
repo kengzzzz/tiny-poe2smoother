@@ -5,11 +5,11 @@ use crate::install::{
     normalized_game_dir, resolve_game_dir,
 };
 use crate::patches::{
-    ACTIONTYPES_DATC64_PATH, ACTIVESKILLS_DATC64_PATH, EffectSkillCatalogEntry,
+    ACTIONTYPES_DATC64_PATH, ACTIVESKILLS_DATC64_PATH, AtlasNode, EffectSkillCatalogEntry,
     ITEM_VISUAL_EFFECT_DATC64_PATH, MonsterEffectCatalogEntry, MtxCatalogEntry,
     OtherEffectCatalogEntry, PatchChange, PatchId, PatchParams, StatCatalogEntry,
     build_effect_skill_catalog, build_monster_effect_catalog, build_mtx_catalog,
-    build_other_effect_catalog, compute_patch_set, parse_stat_catalog,
+    build_other_effect_catalog, compute_patch_set, load_atlas_nodes, parse_stat_catalog,
 };
 use anyhow::{Context, Result, anyhow, bail};
 use rayon::prelude::*;
@@ -76,6 +76,7 @@ pub struct AppStatus {
     pub patch_state: PatchState,
     pub backup_owner: Option<PathBuf>,
     pub mtx_catalog: Vec<MtxCatalogEntry>,
+    pub atlas_nodes: Result<Vec<AtlasNode>, String>,
 }
 
 #[derive(Debug, Clone)]
@@ -149,6 +150,7 @@ fn load_status_with_store(
     );
     let index_display_path = store.index_display_path();
     let mtx_catalog = build_mtx_catalog(index.paths());
+    let atlas_nodes = load_atlas_nodes(&store, &index).map_err(|err| format!("{err:#}"));
 
     Ok(AppStatus {
         game_dir,
@@ -161,6 +163,7 @@ fn load_status_with_store(
         patch_state,
         backup_owner,
         mtx_catalog,
+        atlas_nodes,
     })
 }
 

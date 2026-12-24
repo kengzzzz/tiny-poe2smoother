@@ -1,3 +1,4 @@
+use super::atlas_nodes::AtlasHighlight;
 use super::color_mods::{ColorModEntry, default_color_mods};
 use super::effect_skills::EffectSkillOverride;
 use super::minimap::MinimapStyle;
@@ -31,6 +32,7 @@ pub enum PatchId {
     MonsterHpBar,
     MonsterIcons,
     ObjectIcons,
+    AtlasNodes,
     LoadingScreen,
 }
 
@@ -132,6 +134,7 @@ pub struct PatchParams {
     pub minimap: MinimapStyle,
     pub monster_icons: MonsterIconStyle,
     pub object_icons: ObjectIconStyle,
+    pub atlas: AtlasHighlight,
     pub options: PatchOptions,
     pub color_mods: Vec<ColorModEntry>,
     /// Full scopes from the Skills and Others tabs, which also protect their particles.
@@ -148,6 +151,7 @@ impl Default for PatchParams {
             minimap: MinimapStyle::default(),
             monster_icons: MonsterIconStyle::default(),
             object_icons: ObjectIconStyle::default(),
+            atlas: AtlasHighlight::default(),
             options: PatchOptions::default(),
             color_mods: default_color_mods(),
             effect_skills: Vec::new(),
@@ -286,6 +290,12 @@ pub fn all_patches() -> &'static [PatchInfo] {
             description: "Only objects within the minimap's range.",
         },
         PatchInfo {
+            id: PatchId::AtlasNodes,
+            name: "atlas-nodes",
+            title: "Highlight Atlas nodes",
+            description: "Fill the Atlas nodes you pick with a bright color.",
+        },
+        PatchInfo {
             id: PatchId::LoadingScreen,
             name: "loading-screen",
             title: "Hide loading screen art",
@@ -400,34 +410,43 @@ const MONSTER_ICON_OPTIONS: &[PatchOption] = &[
 ];
 
 const OBJECT_ICON_OPTIONS: &[PatchOption] = &[
-    on("checkpoints", "Checkpoints", "Checkpoints, used or not."),
-    on("waypoints", "Waypoints", "Waypoints."),
+    on("checkpoints", "Checkpoints", "Used or not."),
+    on("waypoints", "Waypoints", "Unlocked or not."),
     on("exits", "Exits", "Area exits, doors and portals."),
-    on("essences", "Essences", "Essence monoliths, until opened."),
-    on("strongboxes", "Strongboxes", "Strongboxes, until opened."),
-    on("shrines", "Shrines", "Shrines, until used."),
-    on("breaches", "Breaches", "Breaches, until opened."),
-    on("abyss", "Abyss", "Abyss cracks and pits, until closed."),
-    on(
-        "expedition",
-        "Expedition",
-        "Expedition remnants, until used.",
-    ),
+    on("essences", "Essences", "Until opened."),
+    on("strongboxes", "Strongboxes", "Until opened."),
+    on("shrines", "Shrines", "Until used."),
+    on("breaches", "Breaches", "Until opened."),
+    on("abyss", "Abyss", "Cracks and pits, until closed."),
+    on("expedition", "Expedition", "Remnants, until used."),
     on(
         "delirium",
         "Delirium",
-        "Delirium shards once the fog shows them, until they burst.",
+        "Shards once the fog shows them, until they burst.",
+    ),
+    on("ritual", "Ritual", "Altars, until the ritual is done."),
+    on("supplies", "Supply chests", "Until opened."),
+    on(
+        "vaal_beacons",
+        "Vaal beacons",
+        "For Atziri's Temple, until energised.",
     ),
     on(
-        "ritual",
-        "Ritual",
-        "Ritual altars, until the ritual is done.",
+        "boss_rooms",
+        "Boss rooms",
+        "Until the boss dies. Boss checkpoints in maps stay.",
     ),
-    on("supplies", "Supply chests", "Supply chests, until opened."),
+    PatchOption {
+        key: "landmarks",
+        label: "Landmarks",
+        description: "With secret rooms, until found.",
+        default: false,
+        extra: false,
+    },
     on(
         "quest",
         "Quest objects",
-        "Quest objects, while the quest still needs them.",
+        "While the quest still needs them.",
     ),
 ];
 

@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Changes
+- New in Map and camera: "Highlight Atlas nodes". It fills the nodes you pick with a bright color, so they stand out on the Atlas. Player hideouts, Grand Mirrors, Immured Fury and Overrun by the Abyssal start checked. Open "Atlas nodes" to search the full list and pick the color.
+- The objects you can mark on the minimap now have their own list with a search box. Open "Objects to mark" from the setting or from the sidebar. Your choices and icons stay the same.
+- "Mark objects on the minimap" can now mark Vaal beacons, the ones you energise to open the way to Atziri's Temple. They have their own Vaal beacons option. It starts checked, so if you use object markers, beacons get one the next time you click Apply. The marker goes away once the beacon is energised.
+- "Mark objects on the minimap" can now mark boss rooms, with a large red icon that goes away once the boss dies. In maps it marks the checkpoint at the boss, which used to look like any other checkpoint. That marker stays after the kill. If you turn Boss rooms off, that checkpoint has no marker.
+- "Mark objects on the minimap" can now mark landmarks and secret rooms, until you find them. Landmarks starts unchecked, because it gives secrets away.
+- "Zoom out farther" now goes up to 2.8×. It used to stop at 2.4×, which is still the default. The farther you zoom out, the more monsters appear on screen as they load, most of all at the sides of an ultrawide monitor.
+
 ## 0.11.0 - 2026-12-18
 
 ### Changes
