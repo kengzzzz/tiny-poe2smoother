@@ -186,11 +186,10 @@ impl FarMarkers {
     }
 }
 
-/// `x y rotation ... "model" "template" numbers name="value"`
+/// `x y rotation ... "model" "template" count name=value ...`
 struct RoomObject<'a> {
     placement: &'a str,
     template: &'a str,
-    numbers: &'a str,
     line_end: &'static str,
 }
 
@@ -207,19 +206,17 @@ impl<'a> RoomObject<'a> {
             return None;
         }
         let template = parts.next()?;
-        let tail = parts.next()?;
-        // Named values, like an exit's `transition`, belong to the real object only.
-        let numbers = tail
-            .find(|c: char| c.is_ascii_alphabetic())
-            .map_or(tail, |at| &tail[..at]);
+        let mut tail = parts.next()?.split_ascii_whitespace();
+        tail.next()?.parse::<u32>().ok()?;
         Some(Self {
             placement,
             template,
-            numbers: numbers.trim_end(),
             line_end: if line.ends_with("\r\n") { "\r\n" } else { "\n" },
         })
     }
 
+    /// The named values, like an exit's `transition`, belong to the real object only, so the
+    /// count must be 0. The client refuses the whole room when a counted value is missing.
     fn write_as(&self, template: &str, out: &mut String) {
         for part in [
             self.placement,
@@ -227,8 +224,7 @@ impl<'a> RoomObject<'a> {
             MODEL,
             "\" \"",
             template,
-            "\"",
-            self.numbers,
+            "\" 0",
             self.line_end,
         ] {
             out.push_str(part);
@@ -352,7 +348,9 @@ mod tests {
 
     #[test]
     fn each_place_gets_a_carrier_at_the_end_of_its_list() {
-        let boss = format!("540 230 1.5 0 0 0 1 \"a/Checkpoint.ao\" \"{BOSS}\" 0\n");
+        let boss = format!(
+            "540 230 1.5 0 0 0 1 \"a/Checkpoint.ao\" \"{BOSS}\" 2 checkpoint_number=4 b=\"c d\"\n"
+        );
         let doodad =
             "-3 7 0 0 0 0 1 \"a/b.ao\" \"Metadata/MiscellaneousObjects/Doodad\" 0\n".to_string();
         let exit = format!(
@@ -360,7 +358,7 @@ mod tests {
         );
         let text = room(&format!("{boss}{doodad}{exit}"));
         let added = format!(
-            "540 230 1.5 0 0 0 1 \"{MODEL}\" \"{}\" 0\n383 283 1 0 0 0 1 \"{MODEL}\" \"{}\" 1\n",
+            "540 230 1.5 0 0 0 1 \"{MODEL}\" \"{}\" 0\n383 283 1 0 0 0 1 \"{MODEL}\" \"{}\" 0\n",
             carrier(ObjectKind::BossRooms).unwrap(),
             carrier(ObjectKind::Exits).unwrap(),
         );
@@ -429,6 +427,7 @@ mod tests {
             text.replace("-1\n-1", "5\n-1"),
             text.replace(BOSS, "Metadata/MiscellaneousObjects/Doodad"),
             text.replace("540 230", "x 230"),
+            text.replace("\" 0\n", "\" a=1\n"),
         ] {
             assert!(far().mark_room(&other, false).is_none(), "{other}");
             let bytes = encode_utf16_bom(&other);
