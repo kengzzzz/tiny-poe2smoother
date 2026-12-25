@@ -2605,7 +2605,7 @@ mod tests {
         eframe::set_value(&mut storage, PREFS_KEY, &prefs);
         let saved = storage.values.get_mut(PREFS_KEY).unwrap();
         for added in [
-            "supplies:(size:Small,color:Green,shape:Square),",
+            "supplies:(size:Large,color:Green,shape:Square),",
             "vaal_beacons:(size:Small,color:Red,shape:Cross),",
             "boss_rooms:(size:Large,color:Red,shape:UpsideDownHouse),",
             "landmarks:(size:Small,color:Cyan,shape:UpsideDownHouse),",

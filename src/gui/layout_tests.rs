@@ -869,6 +869,24 @@ fn object_list_rows_line_up_and_fit_the_window() {
 }
 
 #[test]
+fn object_list_descriptions_fit_beside_their_icon() {
+    for size in [MIN, DEFAULT] {
+        for option in tiny_poe2smoother::patches::patch_options(PatchId::ObjectIcons) {
+            let mut app = object_icons_open();
+            app.objects_search = option.label.to_string();
+            let harness = harness(app, size);
+            let text = rect(&harness, option.description);
+            let icon = rect(&harness, &format!("{} icon", option.label));
+            assert!(
+                text.right() < icon.left() && text.height() < icon.height(),
+                "{} {text:?} beside {icon:?} in {size:?}",
+                option.label
+            );
+        }
+    }
+}
+
+#[test]
 fn object_list_searches_and_marks_what_it_shows() {
     let mut app = object_icons_open();
     app.objects_search = "temple".to_string();

@@ -287,7 +287,7 @@ pub fn all_patches() -> &'static [PatchInfo] {
             id: PatchId::ObjectIcons,
             name: "object-icons",
             title: "Mark objects on the minimap",
-            description: "Only objects within the minimap's range.",
+            description: "Some show across the whole map, the others once you get close.",
         },
         PatchInfo {
             id: PatchId::AtlasNodes,
@@ -410,13 +410,29 @@ const MONSTER_ICON_OPTIONS: &[PatchOption] = &[
 ];
 
 const OBJECT_ICON_OPTIONS: &[PatchOption] = &[
-    on("checkpoints", "Checkpoints", "Used or not."),
-    on("waypoints", "Waypoints", "Unlocked or not."),
-    on("exits", "Exits", "Area exits, doors and portals."),
+    on(
+        "checkpoints",
+        "Checkpoints",
+        "Used or not. Across the whole map.",
+    ),
+    on(
+        "waypoints",
+        "Waypoints",
+        "Unlocked or not. Across the whole map.",
+    ),
+    on(
+        "exits",
+        "Exits",
+        "Area exits, doors and portals. Most show across the whole map.",
+    ),
     on("essences", "Essences", "Until opened."),
     on("strongboxes", "Strongboxes", "Until opened."),
     on("shrines", "Shrines", "Until used."),
-    on("breaches", "Breaches", "Until opened."),
+    on(
+        "breaches",
+        "Breaches",
+        "Until opened. Some show across the whole map.",
+    ),
     on("abyss", "Abyss", "Cracks and pits, until closed."),
     on("expedition", "Expedition", "Remnants, until used."),
     on(
@@ -425,7 +441,11 @@ const OBJECT_ICON_OPTIONS: &[PatchOption] = &[
         "Shards once the fog shows them, until they burst.",
     ),
     on("ritual", "Ritual", "Altars, until the ritual is done."),
-    on("supplies", "Supply chests", "Until opened."),
+    on(
+        "supplies",
+        "Supply chests",
+        "Until opened. Across the whole map.",
+    ),
     on(
         "vaal_beacons",
         "Vaal beacons",
@@ -434,12 +454,12 @@ const OBJECT_ICON_OPTIONS: &[PatchOption] = &[
     on(
         "boss_rooms",
         "Boss rooms",
-        "Until the boss dies. Boss checkpoints in maps stay.",
+        "Until the boss dies. Boss checkpoints in maps stay. Across the whole map.",
     ),
     PatchOption {
         key: "landmarks",
         label: "Landmarks",
-        description: "With secret rooms, until found.",
+        description: "With secret rooms, until found. Most show across the whole map.",
         default: false,
         extra: false,
     },

@@ -2,6 +2,7 @@ use super::atlas_nodes::ATLAS_NODE_TARGETS;
 use super::catalog::PatchId;
 use super::client_strings::CLIENT_STRINGS_PATH;
 use super::effect_skills::{EffectLevel, EffectsFilter};
+use super::far_markers::is_room;
 
 pub(super) static PARTICLE_PROTECTED_PREFIXES: &[&str] = &[
     "metadata/particles/monster_effects/league_legion/rewardsystem",
@@ -150,7 +151,8 @@ pub(super) fn patch_targets_path(patch: PatchId, path: &str) -> bool {
             starts_with_path_ci(path, "metadata/effects/microtransactions")
                 && is_metadata_effect_ext(path)
         }
-        PatchId::MonsterIcons | PatchId::Corpses | PatchId::ObjectIcons => is_template(path),
+        PatchId::MonsterIcons | PatchId::Corpses => is_template(path),
+        PatchId::ObjectIcons => is_template(path) || is_room(path),
     }
 }
 
@@ -209,7 +211,8 @@ pub(super) fn patch_applies_path(patch: PatchId, path: &str) -> bool {
                 && is_metadata_effect_ext(path)
         }
         PatchId::MonsterHpBar => eq_path_ci(path, "metadata/monsters/monster.ot"),
-        PatchId::MonsterIcons | PatchId::Corpses | PatchId::ObjectIcons => is_template(path),
+        PatchId::MonsterIcons | PatchId::Corpses => is_template(path),
+        PatchId::ObjectIcons => is_template(path) || is_room(path),
         PatchId::PostProcess
         | PatchId::CompactModLines
         | PatchId::BlackScreen

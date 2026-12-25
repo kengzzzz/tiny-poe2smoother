@@ -8,6 +8,7 @@ pub mod datc64;
 mod dds;
 mod effect_dependencies;
 mod effect_skills;
+mod far_markers;
 mod minimap;
 mod monster_effects;
 mod monster_icons;
