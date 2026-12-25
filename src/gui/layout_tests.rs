@@ -16,9 +16,10 @@ use tiny_poe2smoother::patches::{
 
 use super::settings::{GROUPS, group_index};
 use super::theme;
+use crate::applied::AppliedSettings;
 use crate::{
-    DEFAULT_INNER_SIZE, GuiApp, MIN_INNER_SIZE, atlas_catalog_rows, effect_skill_catalog_rows,
-    mtx_catalog_rows,
+    DEFAULT_INNER_SIZE, GuiApp, MIN_INNER_SIZE, MessageKind, atlas_catalog_rows,
+    effect_skill_catalog_rows, mtx_catalog_rows,
 };
 
 /// A folder that doesn't exist. A list load started by a click then fails at once, instead of
@@ -90,6 +91,119 @@ fn dialog_search(harness: &Harness<'_, GuiApp>) -> egui::Rect {
 
 fn same(a: f32, b: f32) -> bool {
     (a - b).abs() < 1.0
+}
+
+#[test]
+fn the_sidebar_fits_at_the_default_size() {
+    let width = |size| rect(&harness(app(), size), "Atlas nodes").width();
+    // A scroll bar takes its room from the items.
+    assert!(same(width(DEFAULT), width(LARGE)));
+    assert!(
+        width(MIN) < width(LARGE),
+        "too short a window still scrolls"
+    );
+}
+
+#[test]
+fn the_footer_says_when_changes_are_not_applied() {
+    const HINT: &str = "Changes not applied";
+    for size in [MIN, DEFAULT] {
+        let mut page = app();
+        page.status.as_mut().unwrap().patch_state = PatchState::Patched;
+        page.applied = Some(AppliedSettings::of(&page));
+        page.set_message("It worked.", MessageKind::Success);
+        let mut harness = harness(page, size);
+        assert!(harness.query_by_label(HINT).is_none());
+        assert!(harness.query_by_label("It worked.").is_some());
+
+        harness.state_mut().selected_patches.insert(PatchId::Shadow);
+        harness.run_steps(4);
+        let hint = rect(&harness, HINT);
+        let restore = rect(&harness, "Restore");
+        assert!(hint.right() < restore.left());
+        assert!(same(hint.center().y, restore.center().y));
+        assert!(harness.query_by_label("It worked.").is_none());
+
+        harness
+            .state_mut()
+            .set_message("It broke.", MessageKind::Error);
+        harness.run_steps(4);
+        assert!(rect(&harness, "It broke.").right() < hint.left());
+
+        harness
+            .state_mut()
+            .selected_patches
+            .remove(&PatchId::Shadow);
+        harness.run_steps(4);
+        assert!(harness.query_by_label(HINT).is_none());
+    }
+}
+
+#[test]
+fn a_setting_and_its_list_button_share_a_line() {
+    for (group, title, button) in [
+        (
+            "fewer-effects",
+            "Reduce skill and monster effects",
+            "Effects to keep",
+        ),
+        ("fewer-effects", "Remove MTX effects", "MTX to keep"),
+        (
+            "map-camera",
+            "Mark objects on the minimap",
+            "Objects to mark",
+        ),
+        ("map-camera", "Highlight Atlas nodes", "Atlas nodes"),
+        ("items-ui", "Color mod text", "Mod colors"),
+    ] {
+        let page = GuiApp {
+            active_group: group_index(group).unwrap(),
+            ..app()
+        };
+        let harness = harness(page, LARGE);
+        let title = rect(&harness, title);
+        let button = harness
+            .query_all_by_label(button)
+            .map(|node| node.rect())
+            .max_by(|a, b| a.left().total_cmp(&b.left()))
+            .unwrap();
+        assert!(button.left() > title.right(), "{group}");
+        assert!(same(title.center().y, button.center().y), "{group}");
+    }
+}
+
+#[test]
+fn list_dialogs_open_in_their_final_place() {
+    let open: [fn(&mut GuiApp); 5] = [
+        |app| app.show_object_list = true,
+        |app| app.open_atlas_list(),
+        |app| app.show_mtx_editor = true,
+        |app| app.show_color_editor = true,
+        |app| app.show_effects_editor = true,
+    ];
+    for (index, open) in open.into_iter().enumerate() {
+        for size in [MIN, DEFAULT] {
+            let mut page = app();
+            loaded_effect_lists(&mut page);
+            page.stat_catalog = Some(Vec::new());
+            let mut harness = harness(page, size);
+            open(harness.state_mut());
+            let mut tops = Vec::new();
+            for _ in 0..8 {
+                harness.step();
+                tops.extend(
+                    harness
+                        .query_by_label("Close")
+                        .map(|node| node.rect().top()),
+                );
+            }
+            assert!(tops.len() >= 6, "dialog {index} opens");
+            assert!(
+                tops.iter().all(|&top| same(top, tops[0])),
+                "dialog {index}: {tops:?}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -498,7 +612,7 @@ fn effects_search_keeps_the_search_box_still_while_reducing_waits() {
     let mut harness = harness(app, DEFAULT);
     assert!(
         harness
-            .query_by_label_contains("Reducing stays pending")
+            .query_by_label("Some effects can't be reduced until both lists are loaded.")
             .is_some()
     );
     let start = dialog_search(&harness).top();
@@ -506,7 +620,7 @@ fn effects_search_keeps_the_search_box_still_while_reducing_waits() {
     harness.run_steps(8);
     assert!(
         harness
-            .query_by_label_contains("Reducing stays pending")
+            .query_by_label("Some effects can't be reduced until both lists are loaded.")
             .is_none()
     );
     assert!(same(dialog_search(&harness).top(), start));
@@ -1063,7 +1177,7 @@ fn atlas_list_says_when_the_game_list_is_unreadable() {
     let harness = harness(app, DEFAULT);
     assert!(
         harness
-            .query_by_label("This game version's list could not be read.")
+            .query_by_label("The list could not be read from this game version.")
             .is_some()
     );
 }

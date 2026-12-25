@@ -1,7 +1,7 @@
 use eframe::egui;
-use tiny_poe2smoother::patches::{ObjectKind, PatchId};
+use tiny_poe2smoother::patches::{ObjectKind, ObjectReach, PatchId};
 
-use super::editors::{COLOR_ROW_HEIGHT, draw_effects_list_header, list_max_height, off_banner};
+use super::editors::{COLOR_ROW_HEIGHT, draw_effects_list_header, list_scroll_area, off_banner};
 use super::icon_picker;
 use super::settings;
 use super::theme::{self, palette};
@@ -26,16 +26,17 @@ pub fn draw_object_list(app: &mut GuiApp, ctx: &egui::Context) {
             |_| (),
         );
         ui.add_space(4.0);
-        egui::ScrollArea::vertical()
-            .id_salt("object_list")
-            .max_height(list_max_height(ui))
-            .auto_shrink([false, false])
-            .show_rows(ui, COLOR_ROW_HEIGHT, row_count, |ui, range| {
+        list_scroll_area(ui).id_salt("object_list").show_rows(
+            ui,
+            COLOR_ROW_HEIGHT,
+            row_count,
+            |ui, range| {
                 for at in range {
                     let kind = app.objects_filter_rows[at];
                     draw_object_row(app, ui, kind);
                 }
-            });
+            },
+        );
         let mut close = false;
         ui.add_space(10.0);
         widgets::button_row(ui, |ui| {
@@ -68,6 +69,19 @@ fn draw_object_row(app: &mut GuiApp, ui: &mut egui::Ui, kind: ObjectKind) {
         sub_option_checkbox(app, ui, setting, option);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             icon_picker::icon_button(ui, object_icon_label(kind), app.object_icons.get_mut(kind));
+            match kind.reach() {
+                ObjectReach::WholeMap => {
+                    widgets::tag(ui, "Whole map", palette::ACCENT).on_hover_text(
+                        "They show as soon as you enter an area, however far away they are.",
+                    );
+                }
+                ObjectReach::PartlyWholeMap => {
+                    widgets::tag(ui, "Partly whole map", palette::TEXT_MUTED).on_hover_text(
+                        "Some show as soon as you enter an area, the others once you get close.",
+                    );
+                }
+                ObjectReach::Near => {}
+            }
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                 ui.add_space(4.0);
                 muted(ui, option.description);
@@ -106,14 +120,14 @@ pub fn draw_atlas_list(app: &mut GuiApp, ctx: &egui::Context) {
             },
         );
         ui.add_space(4.0);
-        egui::ScrollArea::vertical()
-            .id_salt("atlas_list")
-            .max_height(list_max_height(ui))
-            .auto_shrink([false, false])
-            .show_rows(ui, COLOR_ROW_HEIGHT, row_count.max(1), |ui, range| {
+        list_scroll_area(ui).id_salt("atlas_list").show_rows(
+            ui,
+            COLOR_ROW_HEIGHT,
+            row_count.max(1),
+            |ui, range| {
                 if let Some(error) = &app.atlas_error {
                     ui.label(theme::caption_text(
-                        "This game version's list could not be read.",
+                        "The list could not be read from this game version.",
                     ))
                     .on_hover_text(error);
                     return;
@@ -122,7 +136,8 @@ pub fn draw_atlas_list(app: &mut GuiApp, ctx: &egui::Context) {
                     let index = app.atlas_filter_rows[at];
                     draw_atlas_row(app, ui, index);
                 }
-            });
+            },
+        );
         let mut close = false;
         ui.add_space(10.0);
         widgets::button_row(ui, |ui| {

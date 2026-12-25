@@ -12,6 +12,7 @@ use super::map_lists;
 use super::settings::{self, GROUPS, Setting};
 use super::theme::{self, palette};
 use super::widgets::{self, small_action};
+use crate::applied::has_unapplied_changes;
 use crate::{GuiApp, MessageKind, ZOOM_RANGE};
 
 pub fn draw(app: &mut GuiApp, ui: &mut egui::Ui) {
@@ -89,7 +90,7 @@ fn draw_install_chip(app: &mut GuiApp, ui: &mut egui::Ui) {
                     let (text, color) = if app.is_busy() {
                         ("Finding the game…", palette::TEXT_MUTED)
                     } else {
-                        ("No install found", palette::WARNING)
+                        ("Game not found", palette::WARNING)
                     };
                     ui.label(egui::RichText::new(text).size(12.0).color(color));
                     return;
@@ -261,7 +262,7 @@ fn draw_sidebar(app: &mut GuiApp, ui: &mut egui::Ui) {
 
 fn draw_sidebar_items(app: &mut GuiApp, ui: &mut egui::Ui) {
     draw_search_box(app, ui);
-    ui.add_space(10.0);
+    ui.add_space(8.0);
     let searching = !app.settings_search.trim().is_empty();
     for (index, group) in GROUPS.iter().enumerate() {
         let count = settings::group_on_count(group, &app.selected_patches, &app.options);
@@ -271,7 +272,7 @@ fn draw_sidebar_items(app: &mut GuiApp, ui: &mut egui::Ui) {
             app.settings_search.clear();
         }
     }
-    ui.add_space(8.0);
+    ui.add_space(6.0);
     let (rect, _) =
         ui.allocate_exact_size(egui::vec2(ui.available_width(), 1.0), egui::Sense::hover());
     ui.painter().rect_filled(
@@ -279,7 +280,7 @@ fn draw_sidebar_items(app: &mut GuiApp, ui: &mut egui::Ui) {
         0.0,
         palette::BORDER_FAINT,
     );
-    ui.add_space(8.0);
+    ui.add_space(6.0);
     draw_list_items(app, ui);
 }
 
@@ -480,8 +481,16 @@ fn draw_setting(app: &mut GuiApp, ui: &mut egui::Ui, group: usize, row: usize) {
         .preset_change
         .as_ref()
         .is_some_and(|change| change.changes.rows_on.contains(&(group, row)));
-    ui.add_space(10.0);
-    ui.horizontal(|ui| {
+    // The taller row of a button gets less space around it, so every title is equally far apart.
+    const TITLE_ROW: f32 = 38.0;
+    let height = if opens_list(setting.patch) && !included {
+        widgets::ACTION_ROW_HEIGHT
+    } else {
+        ui.spacing().interact_size.y
+    };
+    let space = (TITLE_ROW - height) / 2.0;
+    ui.add_space(space);
+    widgets::centered_row(ui, height, |ui| {
         let mut on = included || setting.is_on(&app.selected_patches, &app.options);
         let title = egui::RichText::new(setting.title())
             .size(13.5)
@@ -503,6 +512,7 @@ fn draw_setting(app: &mut GuiApp, ui: &mut egui::Ui, group: usize, row: usize) {
     });
 
     let on = setting.is_on(&app.selected_patches, &app.options);
+    let title_bottom = ui.cursor().top();
     if setting.patch == PatchId::MonsterIcons {
         ui.add_space(6.0);
         ui.add_enabled_ui(on, |ui| draw_monster_icon_options(app, ui, setting));
@@ -519,7 +529,19 @@ fn draw_setting(app: &mut GuiApp, ui: &mut egui::Ui, group: usize, row: usize) {
         }
         _ => {}
     }
-    ui.add_space(10.0);
+    let only_title = ui.cursor().top() <= title_bottom;
+    ui.add_space(if only_title { space } else { 10.0 });
+}
+
+const fn opens_list(patch: PatchId) -> bool {
+    matches!(
+        patch,
+        PatchId::Effects
+            | PatchId::MtxSoft
+            | PatchId::ColorMods
+            | PatchId::ObjectIcons
+            | PatchId::AtlasNodes
+    )
 }
 
 fn draw_row_action(app: &mut GuiApp, ui: &mut egui::Ui, setting: &Setting, included: bool) {
@@ -574,11 +596,13 @@ fn draw_monster_icon_options(app: &mut GuiApp, ui: &mut egui::Ui, setting: &Sett
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 20.0;
             // The icon buttons are taller than a checkbox, so every pair shares their height.
-            ui.set_row_height(24.0);
+            const ICON_ROW_HEIGHT: f32 = 24.0;
+            ui.set_row_height(ICON_ROW_HEIGHT);
             for option in setting.sub_options() {
                 let Some(rarity) = Rarity::from_key(option.key) else {
                     continue;
                 };
+                ui.spacing_mut().interact_size.y = ICON_ROW_HEIGHT;
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
                     sub_option_checkbox(app, ui, setting, option);
@@ -922,6 +946,20 @@ fn draw_footer(app: &mut GuiApp, ui: &mut egui::Ui) {
                     if restore.clicked() {
                         app.confirm_restore = true;
                     }
+                    let unapplied = !busy && has_unapplied_changes(app);
+                    if unapplied {
+                        ui.add_space(6.0);
+                        ui.label(
+                            egui::RichText::new("Changes not applied")
+                                .size(12.5)
+                                .color(palette::WARNING),
+                        )
+                        .on_hover_text("The game still has the settings from your last Apply.");
+                        // An older success message would say the opposite.
+                        if app.message_kind == MessageKind::Success {
+                            return;
+                        }
+                    }
 
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                         if busy {
@@ -995,7 +1033,7 @@ fn draw_modals(app: &mut GuiApp, ctx: &egui::Context) {
             ui.label(theme::heading_text("Restore original files?"));
             ui.add_space(6.0);
             ui.label(
-                egui::RichText::new("Every patched file is restored from the backup.")
+                egui::RichText::new("This undoes every change the app made to the game.")
                     .color(palette::TEXT_MUTED),
             );
             if let Some(backup) = &backup {
@@ -1223,16 +1261,6 @@ mod tests {
         )
         .unwrap();
         assert!((color[0] - 0.010_005).abs() < 1e-9, "{color:?}");
-    }
-
-    #[test]
-    fn count_label_pluralizes() {
-        use super::widgets::count_label;
-        assert_eq!(count_label(0, "skill"), "0 skills");
-        assert_eq!(count_label(1, "skill"), "1 skill");
-        assert_eq!(count_label(2, "monster"), "2 monsters");
-        assert_eq!(count_label(1, "other"), "1 other");
-        assert_eq!(count_label(2, "other"), "2 others");
     }
 
     fn render(app: &mut GuiApp) {

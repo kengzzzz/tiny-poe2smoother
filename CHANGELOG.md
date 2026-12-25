@@ -11,6 +11,14 @@
 - "Mark objects on the minimap" now shows boss rooms, checkpoints, waypoints, exits, supply chests, some breaches and landmarks from the moment you enter an area, however far away they are. Doors that can be closed, a few secrets and all other objects, like shrines, rituals and Vaal beacons, still show once you get close.
 - Checkpoints, waypoints, exits and supply chests have larger default icons that are easier to see from far away, and checkpoints are now a cyan square. If you already use the app, your icons stay as they are. You can change them under "Objects to mark".
 - "Zoom out farther" now goes up to 2.8×. It used to stop at 2.4×, which is still the default. The farther you zoom out, the more monsters appear on screen as they load, most of all at the sides of an ultrawide monitor.
+- The app now shows "Changes not applied" next to the buttons when you changed something after your last Apply.
+- The Balanced and Performance presets now also mark monsters and objects on the minimap. If you use one of them, your settings stay as they are and the preset shows as Custom. Pick it again to get the icons.
+- "Objects to mark" now has a "Whole map" tag on the objects you can see from far away.
+- Descriptions and messages are shorter and easier to read.
+
+### Fixes
+- Mod colors: mods that are already colored in your game now show their normal text. Before, the list showed color codes instead of part of the sentence.
+- List windows no longer shift when you first open them, and settings line up with their buttons.
 
 ## 0.11.0 - 2026-12-18
 

@@ -552,15 +552,15 @@ mod tests {
     }
 
     #[test]
-    fn clarity_to_balanced_turns_on_six_settings() {
+    fn clarity_to_balanced_turns_on_eight_settings() {
         let clarity = &all_profiles()[0];
         let balanced = &all_profiles()[1];
         let before: HashSet<_> = clarity.patches.iter().copied().collect();
         let after: HashSet<_> = balanced.patches.iter().copied().collect();
         let changes = diff((&before, &clarity.options()), (&after, &balanced.options()));
-        assert_eq!(changes.turned_on, 6);
+        assert_eq!(changes.turned_on, 8);
         assert_eq!(changes.turned_off, 0);
-        assert_eq!(changes.rows_on.len(), 3);
+        assert_eq!(changes.rows_on.len(), 5);
         assert!(
             changes
                 .options_on

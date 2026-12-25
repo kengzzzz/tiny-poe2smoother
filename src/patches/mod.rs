@@ -41,7 +41,7 @@ pub use monster_effects::{
 };
 pub use monster_icons::{IconColor, IconShape, IconSize, MarkerIcon, MonsterIconStyle, Rarity};
 pub use mtx_effects::{MtxCatalogEntry, build_mtx_catalog};
-pub use object_icons::{ObjectIconStyle, ObjectKind};
+pub use object_icons::{ObjectIconStyle, ObjectKind, ObjectReach};
 pub use other_effects::{OtherEffectCatalogEntry, build_other_effect_catalog};
 pub(crate) use text::decode_utf16;
 pub use transform::audit_transform;

@@ -86,6 +86,33 @@ impl ObjectKind {
     pub fn from_key(key: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|kind| kind.key() == key)
     }
+
+    pub const fn reach(self) -> ObjectReach {
+        match self {
+            Self::Checkpoints | Self::Waypoints | Self::Supplies | Self::BossRooms => {
+                ObjectReach::WholeMap
+            }
+            Self::Exits | Self::Breaches | Self::Landmarks => ObjectReach::PartlyWholeMap,
+            Self::Essences
+            | Self::Strongboxes
+            | Self::Shrines
+            | Self::Abyss
+            | Self::Expedition
+            | Self::Delirium
+            | Self::Ritual
+            | Self::VaalBeacons
+            | Self::Quest => ObjectReach::Near,
+        }
+    }
+}
+
+/// How far away the icons of a kind show.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ObjectReach {
+    Near,
+    /// Some of its objects are not part of a room file, so those show once you get close.
+    PartlyWholeMap,
+    WholeMap,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -2147,7 +2174,6 @@ fn indent(code: &str, tabs: usize) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::super::catalog::patch_options;
     use super::*;
 
     fn template(path: &str, text: &str) -> (String, Template) {
@@ -2400,13 +2426,11 @@ mod tests {
 
     #[test]
     fn the_list_says_which_kinds_show_across_the_whole_map() {
-        for option in patch_options(PatchId::ObjectIcons) {
-            let kind = ObjectKind::from_key(option.key).unwrap();
+        for kind in ObjectKind::ALL {
             assert_eq!(
-                option.description.contains("cross the whole map."),
+                kind.reach() != ObjectReach::Near,
                 far_markers::is_far_kind(kind),
-                "{}",
-                option.key
+                "{kind:?}"
             );
         }
     }

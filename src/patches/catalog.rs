@@ -167,31 +167,31 @@ pub fn all_patches() -> &'static [PatchInfo] {
             id: PatchId::Camera,
             name: "camera",
             title: "Zoom out farther",
-            description: "Set a farther default zoom and remove scripted camera zoom and pans.",
+            description: "The camera starts farther out, and the game no longer zooms or moves it by itself.",
         },
         PatchInfo {
             id: PatchId::Minimap,
             name: "minimap",
             title: "Reveal the minimap",
-            description: "Reveal unexplored minimap terrain and restyle the map overlay.",
+            description: "See the layout of an area before you explore it, in the colors you pick.",
         },
         PatchInfo {
             id: PatchId::AtlasFog,
             name: "atlas-fog",
             title: "Remove Atlas fog",
-            description: "Remove the Atlas fog of war.",
+            description: "Clear the fog that covers the Atlas.",
         },
         PatchInfo {
             id: PatchId::Atmosphere,
             name: "atmosphere",
             title: "Remove fog and weather",
-            description: "Remove fog, weather, and ambient particles from zones.",
+            description: "Remove fog, rain, clouds and the particles that drift through an area.",
         },
         PatchInfo {
             id: PatchId::Shadow,
             name: "shadow",
             title: "Remove shadows",
-            description: "Turn off shadow casting.",
+            description: "Nothing in the game casts a shadow.",
         },
         PatchInfo {
             id: PatchId::Light,
@@ -215,7 +215,7 @@ pub fn all_patches() -> &'static [PatchInfo] {
             id: PatchId::Effects,
             name: "effects",
             title: "Reduce skill and monster effects",
-            description: "Strip nonessential skill and monster effects.",
+            description: "Tone down skill and monster effects. You can pick the ones to keep.",
         },
         PatchInfo {
             id: PatchId::Particles,
@@ -227,7 +227,7 @@ pub fn all_patches() -> &'static [PatchInfo] {
             id: PatchId::Delirium,
             name: "delirium",
             title: "Remove Delirium fog",
-            description: "Remove the Delirium fog and its props.",
+            description: "Remove the Delirium fog and the objects that come with it.",
         },
         PatchInfo {
             id: PatchId::Corpses,
@@ -239,49 +239,49 @@ pub fn all_patches() -> &'static [PatchInfo] {
             id: PatchId::MtxSoft,
             name: "mtx-soft",
             title: "Remove MTX effects",
-            description: "Remove microtransaction effects and particles, plus some unique item visuals.",
+            description: "Remove the effects of bought cosmetics and of some unique items. You can pick the ones to keep.",
         },
         PatchInfo {
             id: PatchId::DisableSounds,
             name: "disable-sounds",
             title: "Mute all effect sounds",
-            description: "Silence skill, monster, and environment effect sounds. Music and voices stay.",
+            description: "No skill, monster or environment sounds. Music and voices stay.",
         },
         PatchInfo {
             id: PatchId::SkillSounds,
             name: "skill-sounds",
             title: "Mute skill sounds",
-            description: "Silence skill effect sounds only.",
+            description: "No skill sounds. Everything else stays.",
         },
         PatchInfo {
             id: PatchId::MonsterSounds,
             name: "monster-sounds",
             title: "Mute monster sounds",
-            description: "Silence monster sounds only.",
+            description: "No monster sounds. Everything else stays.",
         },
         PatchInfo {
             id: PatchId::ColorMods,
             name: "color-mods",
             title: "Color mod text",
-            description: "Color chosen modifier text on waystones, items, and tablets.",
+            description: "Show the mods you pick in color on waystones, items and tablets.",
         },
         PatchInfo {
             id: PatchId::CompactModLines,
             name: "compact-mod-lines",
             title: "Shorter mod lines",
-            description: "Shorten the affix and tier lines on Alt tooltips. English client only.",
+            description: "Shorten the small affix and tier text that Alt shows on items. English client only.",
         },
         PatchInfo {
             id: PatchId::MonsterHpBar,
             name: "monster-hp-bar",
             title: "Always show monster health bars",
-            description: "Always show monster health bars.",
+            description: "Every monster has a health bar over it, all the time.",
         },
         PatchInfo {
             id: PatchId::MonsterIcons,
             name: "monster-icons",
             title: "Mark monsters on the minimap",
-            description: "Only monsters within the minimap's range.",
+            description: "Monsters get an icon once you are near them.",
         },
         PatchInfo {
             id: PatchId::ObjectIcons,
@@ -315,15 +315,11 @@ const fn on(key: &'static str, label: &'static str, description: &'static str) -
 }
 
 const ATMOSPHERE_OPTIONS: &[PatchOption] = &[
-    on(
-        "fog",
-        "Fog",
-        "Distance fog that thickens away from the camera.",
-    ),
+    on("fog", "Fog", "Fog that gets thicker in the distance."),
     on(
         "screenspace_fog",
         "Screen fog",
-        "Swirling fog layers drawn in front of the camera.",
+        "Fog that drifts right in front of the camera.",
     ),
     on("rain", "Rain", "Falling rain and its splashes."),
     on("clouds", "Clouds", "Cloud cover moving overhead."),
@@ -335,7 +331,7 @@ const ATMOSPHERE_OPTIONS: &[PatchOption] = &[
     on(
         "effect_spawner",
         "Embers and souls",
-        "Embers, souls, and other effects a zone keeps spawning.",
+        "Embers, souls and other effects that keep appearing in an area.",
     ),
 ];
 
@@ -353,12 +349,12 @@ const LIGHT_OPTIONS: &[PatchOption] = &[
     on(
         "environment_mapping",
         "Reflections",
-        "Cubemap reflections and ambient light from the sky.",
+        "Reflections and the light from the sky.",
     ),
     on(
         "global_illumination",
         "Bounced light",
-        "Ambient occlusion and bounced light.",
+        "Light that bounces off surfaces, and soft shadows in corners.",
     ),
 ];
 
@@ -370,11 +366,7 @@ const POST_PROCESS_OPTIONS: &[PatchOption] = &[
         "Grey screen",
         "The screen washing out when chilled or on low life.",
     ),
-    on(
-        "bloom",
-        "Glow",
-        "Glow that bright pixels bleed onto their surroundings.",
-    ),
+    on("bloom", "Glow", "The glow around bright things."),
 ];
 
 const COMPACT_MOD_LINES_OPTIONS: &[PatchOption] = &[
@@ -413,67 +405,51 @@ const OBJECT_ICON_OPTIONS: &[PatchOption] = &[
     on(
         "checkpoints",
         "Checkpoints",
-        "Used or not. Across the whole map.",
+        "Stay marked after you use them.",
     ),
     on(
         "waypoints",
         "Waypoints",
-        "Unlocked or not. Across the whole map.",
+        "Stay marked after you unlock them.",
     ),
-    on(
-        "exits",
-        "Exits",
-        "Area exits, doors and portals. Most show across the whole map.",
-    ),
-    on("essences", "Essences", "Until opened."),
-    on("strongboxes", "Strongboxes", "Until opened."),
-    on("shrines", "Shrines", "Until used."),
-    on(
-        "breaches",
-        "Breaches",
-        "Until opened. Some show across the whole map.",
-    ),
-    on("abyss", "Abyss", "Cracks and pits, until closed."),
-    on("expedition", "Expedition", "Remnants, until used."),
+    on("exits", "Exits", "Ways to other areas, doors and portals."),
+    on("essences", "Essences", "Until you open them."),
+    on("strongboxes", "Strongboxes", "Until you open them."),
+    on("shrines", "Shrines", "Until you use them."),
+    on("breaches", "Breaches", "Until you open them."),
+    on("abyss", "Abyss", "Cracks and pits, until they close."),
+    on("expedition", "Expedition", "Remnants, until they are used."),
     on(
         "delirium",
         "Delirium",
-        "Shards once the fog shows them, until they burst.",
+        "Shards in the fog, until they burst.",
     ),
-    on("ritual", "Ritual", "Altars, until the ritual is done."),
-    on(
-        "supplies",
-        "Supply chests",
-        "Until opened. Across the whole map.",
-    ),
+    on("ritual", "Ritual", "Altars, until you finish the ritual."),
+    on("supplies", "Supply chests", "Until you open them."),
     on(
         "vaal_beacons",
         "Vaal beacons",
-        "For Atziri's Temple, until energised.",
+        "For Atziri's Temple, until you energise them.",
     ),
     on(
         "boss_rooms",
         "Boss rooms",
-        "Until the boss dies. Boss checkpoints in maps stay. Across the whole map.",
+        "Until the boss dies. In maps, the boss checkpoint stays marked.",
     ),
     PatchOption {
         key: "landmarks",
         label: "Landmarks",
-        description: "With secret rooms, until found. Most show across the whole map.",
+        description: "And secret rooms, until you find them.",
         default: false,
         extra: false,
     },
-    on(
-        "quest",
-        "Quest objects",
-        "While the quest still needs them.",
-    ),
+    on("quest", "Quest objects", "While your quest needs them."),
 ];
 
 const MTX_OPTIONS: &[PatchOption] = &[PatchOption {
     key: "town_portals",
     label: "Town portals",
-    description: "Also strip portal MTX. Off keeps portals visible.",
+    description: "Also remove town portal effects. Leave it off to keep portals visible.",
     default: false,
     extra: true,
 }];
@@ -533,6 +509,8 @@ pub fn all_profiles() -> &'static [ProfileInfo] {
         PatchId::Delirium,
         PatchId::Effects,
         PatchId::MtxSoft,
+        PatchId::MonsterIcons,
+        PatchId::ObjectIcons,
     ];
     const PERFORMANCE: &[PatchId] = &[
         PatchId::Minimap,
@@ -543,6 +521,8 @@ pub fn all_profiles() -> &'static [ProfileInfo] {
         PatchId::Delirium,
         PatchId::Effects,
         PatchId::MtxSoft,
+        PatchId::MonsterIcons,
+        PatchId::ObjectIcons,
         PatchId::Particles,
         PatchId::Shadow,
         PatchId::Light,
@@ -562,14 +542,14 @@ pub fn all_profiles() -> &'static [ProfileInfo] {
         ProfileInfo {
             name: "balanced",
             title: "Balanced",
-            description: "Clarity plus less effect clutter: ambient particles, Delirium, nonessential effects, and MTX.",
+            description: "Clarity, plus monsters and objects on the minimap, and fewer skill, Delirium and MTX effects.",
             patches: BALANCED,
             disabled_options: &[],
         },
         ProfileInfo {
             name: "performance",
             title: "Performance",
-            description: "Balanced plus no particles, shadows, or lighting systems.",
+            description: "Balanced, without particles, shadows and extra lighting.",
             patches: PERFORMANCE,
             disabled_options: &[],
         },

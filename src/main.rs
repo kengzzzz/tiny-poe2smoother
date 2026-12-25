@@ -1,7 +1,9 @@
 #![cfg_attr(all(target_os = "windows", not(test)), windows_subsystem = "windows")]
 
+mod applied;
 mod gui;
 
+use applied::AppliedSettings;
 use eframe::egui;
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
@@ -69,7 +71,7 @@ fn main() -> eframe::Result {
     result
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum MessageKind {
     Info,
     Success,
@@ -106,6 +108,8 @@ struct GuiApp {
     settings_search: String,
     editing_folder: bool,
     preset_change: Option<PresetChange>,
+    applied: Option<AppliedSettings>,
+    applying: Option<AppliedSettings>,
     color_mods: Vec<ColorModEntry>,
     show_color_editor: bool,
     color_search: String,
@@ -265,6 +269,8 @@ struct GuiPrefs {
     monster_effects: Vec<MonsterEffectOverride>,
     #[serde(default)]
     kept_mtx: Vec<String>,
+    #[serde(default)]
+    applied: Option<AppliedSettings>,
 }
 
 enum TaskResult {
@@ -305,6 +311,8 @@ impl Default for GuiApp {
             settings_search: String::new(),
             editing_folder: false,
             preset_change: None,
+            applied: None,
+            applying: None,
             color_mods: default_color_mods(),
             show_color_editor: false,
             color_search: String::new(),
@@ -497,7 +505,7 @@ impl GuiApp {
             .filter(|entry| entry.level != EffectLevel::Reduced)
             .map(|entry| (entry.monster.to_ascii_lowercase(), entry.level))
             .collect();
-        Self {
+        let mut app = Self {
             game_dir_input: prefs.game_dir_input,
             selected_patches,
             options,
@@ -516,8 +524,15 @@ impl GuiApp {
                 .into_iter()
                 .map(|folder| folder.to_ascii_lowercase())
                 .collect(),
+            applied: prefs.applied,
             ..Self::default()
+        };
+        // Versions before 0.12.0 didn't save this. The settings they saved are the best guess
+        // for what the game has, and it lets the first change after an update show.
+        if app.applied.is_none() {
+            app.applied = Some(AppliedSettings::of(&app));
         }
+        app
     }
 
     fn prefs(&self) -> GuiPrefs {
@@ -545,6 +560,7 @@ impl GuiApp {
             effect_skills: self.effect_skill_overrides(),
             monster_effects: self.monster_effect_overrides(),
             kept_mtx: self.kept_mtx.iter().cloned().collect(),
+            applied: self.applied.clone(),
         }
     }
 
@@ -644,7 +660,7 @@ impl GuiApp {
 
     fn patch_request(&self) -> Result<PatchRequest, String> {
         if self.selected_patches.is_empty() {
-            return Err("Select at least one patch.".to_string());
+            return Err("Turn on at least one setting first.".to_string());
         }
         let mut patches = all_patches()
             .iter()
@@ -759,7 +775,7 @@ impl GuiApp {
         let game_dir = self.game_dir();
         let loader = self.status_loader;
         self.status = None;
-        self.spawn("Detecting install...", move || {
+        self.spawn("Finding the game…", move || {
             TaskResult::Status(loader(game_dir).map_err(|err| format!("{err:#}")))
         });
     }
@@ -772,16 +788,17 @@ impl GuiApp {
     fn spawn_autodetect(&mut self) {
         let loader = self.status_loader;
         self.status = None;
-        self.spawn("Detecting install...", move || {
+        self.spawn("Finding the game…", move || {
             TaskResult::Status(loader(None).map_err(|err| format!("{err:#}")))
         });
     }
 
     fn spawn_apply(&mut self, request: PatchRequest) {
         self.preset_change = None;
+        self.applying = Some(AppliedSettings::of(self));
         let game_dir = request.game_dir.clone();
         // Refresh even on failure, which can leave a backup to Restore.
-        self.spawn("Applying patches...", move || {
+        self.spawn("Applying your settings…", move || {
             let result = apply_patches(request).map_err(|err| format!("{err:#}"));
             let status = load_status(game_dir).map_err(|err| format!("{err:#}"));
             TaskResult::Apply { result, status }
@@ -790,7 +807,7 @@ impl GuiApp {
 
     fn spawn_restore(&mut self) {
         let game_dir = self.game_dir();
-        self.spawn("Restoring backup...", move || {
+        self.spawn("Restoring the original files…", move || {
             let result = restore_backup(game_dir.clone()).map_err(|err| format!("{err:#}"));
             let status = load_status(game_dir).map_err(|err| format!("{err:#}"));
             TaskResult::Restore { result, status }
@@ -833,7 +850,7 @@ impl GuiApp {
                 Ok(status) => {
                     self.apply_status(status);
                     self.editing_folder = false;
-                    self.set_message("Install detected.", MessageKind::Success);
+                    self.set_message("Game found.", MessageKind::Success);
                 }
                 Err(err) => self.set_message(err, MessageKind::Error),
             },
@@ -842,20 +859,17 @@ impl GuiApp {
                     Ok(status) => self.apply_status(status),
                     Err(_) => self.status = None,
                 }
+                let applying = self.applying.take();
                 match result {
                     Ok(report) => {
-                        let applied = format!(
-                            "Applied {} file(s). Touched {} bundle/index file(s). Backup: {}",
-                            report.changed_files,
-                            report.touched_paths.len(),
-                            display_path(&report.backup_path)
-                        );
+                        self.applied = applying;
+                        const APPLIED: &str = "Applied. You can start the game now.";
                         // The footer shows one cut line, so the note goes first.
                         match report.gears_note {
                             Some(note) => {
-                                self.set_message(format!("{note} {applied}"), MessageKind::Info);
+                                self.set_message(format!("{note} {APPLIED}"), MessageKind::Info);
                             }
-                            None => self.set_message(applied, MessageKind::Success),
+                            None => self.set_message(APPLIED, MessageKind::Success),
                         }
                     }
                     Err(err) => self.set_message(err, MessageKind::Error),
@@ -868,12 +882,13 @@ impl GuiApp {
                 }
                 match result {
                     Ok(report) => {
+                        self.applied = None;
                         let message = if report.backup_removed && report.restored_files == 0 {
-                            "Removed obsolete backup.".to_string()
+                            "Old backup removed."
                         } else if report.restored_files == 0 {
-                            "No backup found.".to_string()
+                            "No backup found."
                         } else {
-                            format!("Restored {} file(s).", report.restored_files)
+                            "Original game files restored."
                         };
                         self.set_message(message, MessageKind::Success);
                     }
@@ -2061,11 +2076,96 @@ mod tests {
         app.poll_task(&egui::Context::default());
 
         assert!(
-            app.message.starts_with("Gears note. Applied 2 file(s)."),
+            app.message.starts_with("Gears note. Applied."),
             "{}",
             app.message
         );
         assert!(matches!(app.message_kind, MessageKind::Info));
+    }
+
+    #[test]
+    fn applied_settings_follow_apply_and_restore() {
+        let finish = |app: &mut GuiApp, result| {
+            let (tx, rx) = mpsc::channel();
+            tx.send(result).unwrap();
+            app.task = Some(rx);
+            app.poll_task(&egui::Context::default());
+        };
+        let apply = |ok: bool| TaskResult::Apply {
+            result: if ok {
+                Ok(ApplyReport {
+                    game_dir: PathBuf::from("game"),
+                    changed_files: 1,
+                    touched_paths: Vec::new(),
+                    backup_path: PathBuf::from("poe2.bak"),
+                    gears_note: None,
+                })
+            } else {
+                Err("disk full".to_string())
+            },
+            status: Ok(patched_status(PathBuf::from("game"))),
+        };
+        let changed = applied::has_unapplied_changes;
+
+        let mut app = GuiApp {
+            status: Some(patched_status(PathBuf::from("game"))),
+            ..GuiApp::default()
+        };
+        assert!(!changed(&app), "unknown before the first Apply");
+
+        app.applying = Some(AppliedSettings::of(&app));
+        finish(&mut app, apply(true));
+        assert!(!changed(&app));
+        app.selected_patches.insert(PatchId::Shadow);
+        assert!(changed(&app));
+
+        // Saved as text, so the numbers must read back exactly.
+        let mut storage = TestStorage::default();
+        app.minimap.reveal = 0.37;
+        app.atlas.nodes.insert("Test".to_string());
+        app.applied = Some(AppliedSettings::of(&app));
+        eframe::set_value(&mut storage, PREFS_KEY, &app.prefs());
+        let reopened = GuiApp::new(Some(&storage));
+        assert!(!changed(&GuiApp {
+            status: app.status.clone(),
+            ..reopened
+        }));
+        app.selected_patches.remove(&PatchId::Shadow);
+        assert!(changed(&app));
+
+        let reopened = GuiApp::from_prefs(app.prefs());
+        assert!(!changed(&reopened), "no install found yet");
+        let reopened = GuiApp {
+            status: app.status.take(),
+            ..reopened
+        };
+        assert!(changed(&reopened));
+        app.status = reopened.status;
+
+        app.applying = Some(AppliedSettings::of(&app));
+        finish(&mut app, apply(false));
+        assert!(changed(&app), "a failed Apply changes nothing");
+
+        let mut old_version = app.prefs();
+        old_version.applied = None;
+        let mut updated = GuiApp {
+            status: app.status.clone(),
+            ..GuiApp::from_prefs(old_version)
+        };
+        assert!(!changed(&updated));
+        updated.selected_patches.insert(PatchId::Particles);
+        assert!(changed(&updated), "the first change after an update shows");
+
+        let restored = TaskResult::Restore {
+            result: Ok(RestoreReport {
+                game_dir: PathBuf::from("game"),
+                restored_files: 1,
+                backup_removed: true,
+            }),
+            status: Ok(patched_status(PathBuf::from("game"))),
+        };
+        finish(&mut app, restored);
+        assert!(app.applied.is_none());
     }
 
     #[test]
@@ -2386,7 +2486,7 @@ mod tests {
         let before_options = app.options.clone();
         app.apply_preset(1);
         let change = app.preset_change.as_ref().unwrap();
-        assert_eq!(change.text, "Balanced turned on 6 settings");
+        assert_eq!(change.text, "Balanced turned on 8 settings");
         app.undo_preset();
         assert!(app.preset_change.is_none());
         assert_eq!(app.selected_patches, before_selected);

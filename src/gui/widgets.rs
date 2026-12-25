@@ -122,6 +122,24 @@ pub fn tinted(color: egui::Color32, alpha: u8) -> egui::Color32 {
     egui::Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), alpha)
 }
 
+/// Rows that hold a `small_action` start at this height. A row that only grows when the button
+/// is added leaves the text before it too high.
+pub const ACTION_ROW_HEIGHT: f32 = 28.0;
+
+/// Text and controls on one centered line of a known height.
+pub fn centered_row<R>(
+    ui: &mut egui::Ui,
+    height: f32,
+    add_contents: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
+    ui.allocate_ui_with_layout(
+        egui::vec2(ui.available_width(), height),
+        egui::Layout::left_to_right(egui::Align::Center),
+        add_contents,
+    )
+    .inner
+}
+
 pub fn small_action(ui: &mut egui::Ui, text: &str) -> bool {
     ui.add(
         egui::Button::new(
@@ -135,12 +153,17 @@ pub fn small_action(ui: &mut egui::Ui, text: &str) -> bool {
     .clicked()
 }
 
-pub fn count_label(count: usize, noun: &str) -> String {
-    if count == 1 {
-        format!("{count} {noun}")
-    } else {
-        format!("{count} {noun}s")
-    }
+/// A flat label, without the frame that would make it look like a button.
+pub fn tag(ui: &mut egui::Ui, text: &str, color: egui::Color32) -> egui::Response {
+    let font = egui::FontId::proportional(10.5);
+    let galley = ui.painter().layout_no_wrap(text.to_owned(), font, color);
+    let (rect, response) =
+        ui.allocate_exact_size(galley.size() + egui::vec2(12.0, 4.0), egui::Sense::hover());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, text));
+    ui.painter().rect_filled(rect, 6.0, tinted(color, 26));
+    ui.painter()
+        .galley(rect.min + egui::vec2(6.0, 2.0), galley, color);
+    response
 }
 
 pub fn nav_item(ui: &mut egui::Ui, title: &str, count: usize, active: bool) -> egui::Response {
@@ -280,14 +303,18 @@ pub fn banner(ui: &mut egui::Ui, text: &str, tone: egui::Color32, action: Option
         })
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
-            ui.horizontal(|ui| {
+            let height = if action.is_some() {
+                ACTION_ROW_HEIGHT
+            } else {
+                ui.spacing().interact_size.y
+            };
+            centered_row(ui, height, |ui| {
                 ui.add(egui::Label::new(egui::RichText::new(text).size(12.5).color(tone)).wrap());
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     action.is_some_and(|action| small_action(ui, action))
                 })
                 .inner
             })
-            .inner
         })
         .inner
 }
