@@ -25,6 +25,10 @@ static RAIN_INTENSITY_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#"("rain_intensity":\s*)([^,\r\n}]+)(,?)"#).unwrap());
 static CLOUDS_INTENSITY_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#"("clouds_intensity":\s*)([^,\r\n}]+)(,?)"#).unwrap());
+static SCREEN_FOG_ALPHA_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"("ssf_color_alpha":\s*)([^,\r\n}]+)(,?)"#).unwrap());
+static SCREEN_FOG_OPEN_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"("screenspace_fog":\s*\{)(\s*)(\}?)"#).unwrap());
 static BLOOM_SAMPLE_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"float3\s+bloom\s*=\s*SAMPLE_TEX2DLOD\s*\(\s*bloom_sampler\b[^;]*;").unwrap()
 });
@@ -57,7 +61,6 @@ static SOUND_EMPTY_BLOCKS: LazyLock<HashSet<&'static str>> =
 const ATMOSPHERE_LAYERS: &[(&str, &str)] = &[
     ("area", "area"),
     ("fog", "fog"),
-    ("screenspace_fog", "screenspace_fog"),
     ("effect_spawner", "effect_spawner"),
 ];
 const LIGHT_LAYERS: &[&str] = &[
@@ -253,6 +256,9 @@ fn atmosphere(bytes: &[u8], options: &PatchOptions) -> Result<Vec<u8>> {
             text = disable_layer(&text, layer);
         }
     }
+    if options.enabled(PatchId::Atmosphere, "screenspace_fog") {
+        text = clear_screen_fog(&text);
+    }
     for (key, regex) in [
         ("rain", &RAIN_INTENSITY_RE),
         ("clouds", &CLOUDS_INTENSITY_RE),
@@ -272,6 +278,25 @@ fn light(bytes: &[u8], options: &PatchOptions) -> Result<Vec<u8>> {
         }
     }
     Ok(encode_utf16_bom(&text))
+}
+
+/// Keeps the section, because the weather fog of many areas takes its color, strength and clear
+/// radius from it. Without the section that fog uses the defaults and turns thick and grey.
+fn clear_screen_fog(text: &str) -> String {
+    if SCREEN_FOG_ALPHA_RE.is_match(text) {
+        return SCREEN_FOG_ALPHA_RE
+            .replace_all(text, "${1}0.0${3}")
+            .into_owned();
+    }
+    SCREEN_FOG_OPEN_RE
+        .replace(text, |found: &regex::Captures<'_>| {
+            let end = if found[3].is_empty() { "," } else { "" };
+            format!(
+                "{} \"ssf_color_alpha\": 0.0{end}{}{}",
+                &found[1], &found[2], &found[3]
+            )
+        })
+        .into_owned()
 }
 
 fn disable_layer(text: &str, layer: &str) -> String {
@@ -653,7 +678,10 @@ pub(crate) mod tests {
         for (from, to) in [
             ("\"area\"", "\"xrea\""),
             ("\"fog\"", "\"xog\""),
-            ("\"screenspace_fog\"", "\"xcreenspace_fog\""),
+            (
+                "\"screenspace_fog\": {}",
+                "\"screenspace_fog\": { \"ssf_color_alpha\": 0.0}",
+            ),
             ("\"effect_spawner\"", "\"xffect_spawner\""),
         ] {
             text = text.replace(from, to);
@@ -712,6 +740,32 @@ pub(crate) mod tests {
             atmosphere_with(&["clouds"]),
             ENV.replace("\"clouds_intensity\": 0.5", "\"clouds_intensity\": 0.0")
         );
+    }
+
+    #[test]
+    fn screen_fog_keeps_its_section_with_zero_strength() {
+        let section = |body: &str| {
+            format!("{{\r\n  \"screenspace_fog\": {{{body}}},\r\n  \"fog\": {{}}\r\n}}")
+        };
+        for (before, after) in [
+            (
+                "\r\n    \"ssf_color_alpha\": 0.1,\r\n    \"ssf_layer_count\": 4.0\r\n  ",
+                "\r\n    \"ssf_color_alpha\": 0.0,\r\n    \"ssf_layer_count\": 4.0\r\n  ",
+            ),
+            (
+                "\r\n    \"ssf_layer_count\": 4.0,\r\n    \"ssf_color_alpha\": 0.03999\r\n  ",
+                "\r\n    \"ssf_layer_count\": 4.0,\r\n    \"ssf_color_alpha\": 0.0\r\n  ",
+            ),
+            (
+                "\r\n    \"ssf_layer_count\": 4.0\r\n  ",
+                " \"ssf_color_alpha\": 0.0,\r\n    \"ssf_layer_count\": 4.0\r\n  ",
+            ),
+            ("", " \"ssf_color_alpha\": 0.0"),
+        ] {
+            assert_eq!(clear_screen_fog(&section(before)), section(after));
+        }
+        let without = "{ \"fog\": {} }";
+        assert_eq!(clear_screen_fog(without), without);
     }
 
     #[test]

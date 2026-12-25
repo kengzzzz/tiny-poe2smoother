@@ -17,6 +17,7 @@
 - Descriptions and messages are shorter and easier to read.
 
 ### Fixes
+- "Remove fog and weather" no longer adds thick grey fog in some areas and hideouts. This happened with Screen fog checked and Ground particles unchecked, as in the Clarity preset. Click Apply again to get rid of it.
 - Mod colors: mods that are already colored in your game now show their normal text. Before, the list showed color codes instead of part of the sentence.
 - List windows no longer shift when you first open them, and settings line up with their buttons.
 
