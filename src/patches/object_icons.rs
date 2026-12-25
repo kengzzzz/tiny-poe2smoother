@@ -1,5 +1,6 @@
 use super::catalog::{PatchId, PatchOptions};
 use super::datc64::{parse_table, utf16le_string_at};
+use super::far_markers::{self, FarMarkers};
 use super::monster_icons::{IconColor, IconShape, IconSize, MARKER, MarkerIcon, monster_hook_bit};
 use super::targeting::is_template;
 use super::text::{decode_utf16, encode_utf16_bom};
@@ -34,11 +35,14 @@ pub enum ObjectKind {
     Delirium,
     Ritual,
     Supplies,
+    VaalBeacons,
+    BossRooms,
+    Landmarks,
     Quest,
 }
 
 impl ObjectKind {
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 16] = [
         Self::Checkpoints,
         Self::Waypoints,
         Self::Exits,
@@ -51,6 +55,9 @@ impl ObjectKind {
         Self::Delirium,
         Self::Ritual,
         Self::Supplies,
+        Self::VaalBeacons,
+        Self::BossRooms,
+        Self::Landmarks,
         Self::Quest,
     ];
 
@@ -69,6 +76,9 @@ impl ObjectKind {
             Self::Delirium => "delirium",
             Self::Ritual => "ritual",
             Self::Supplies => "supplies",
+            Self::VaalBeacons => "vaal_beacons",
+            Self::BossRooms => "boss_rooms",
+            Self::Landmarks => "landmarks",
             Self::Quest => "quest",
         }
     }
@@ -76,6 +86,33 @@ impl ObjectKind {
     pub fn from_key(key: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|kind| kind.key() == key)
     }
+
+    pub const fn reach(self) -> ObjectReach {
+        match self {
+            Self::Checkpoints | Self::Waypoints | Self::Supplies | Self::BossRooms => {
+                ObjectReach::WholeMap
+            }
+            Self::Exits | Self::Breaches | Self::Landmarks => ObjectReach::PartlyWholeMap,
+            Self::Essences
+            | Self::Strongboxes
+            | Self::Shrines
+            | Self::Abyss
+            | Self::Expedition
+            | Self::Delirium
+            | Self::Ritual
+            | Self::VaalBeacons
+            | Self::Quest => ObjectReach::Near,
+        }
+    }
+}
+
+/// How far away the icons of a kind show.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ObjectReach {
+    Near,
+    /// Some of its objects are not part of a room file, so those show once you get close.
+    PartlyWholeMap,
+    WholeMap,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -93,6 +130,9 @@ pub struct ObjectIconStyle {
     pub delirium: MarkerIcon,
     pub ritual: MarkerIcon,
     pub supplies: MarkerIcon,
+    pub vaal_beacons: MarkerIcon,
+    pub boss_rooms: MarkerIcon,
+    pub landmarks: MarkerIcon,
     pub quest: MarkerIcon,
 }
 
@@ -100,11 +140,15 @@ const fn small(color: IconColor, shape: IconShape) -> MarkerIcon {
     MarkerIcon::new(IconSize::Small, color, shape)
 }
 
+const fn large(color: IconColor, shape: IconShape) -> MarkerIcon {
+    MarkerIcon::new(IconSize::Large, color, shape)
+}
+
 impl ObjectIconStyle {
     pub const DEFAULT: Self = Self {
-        checkpoints: small(IconColor::Pink, IconShape::Star),
-        waypoints: small(IconColor::Cyan, IconShape::Diamond),
-        exits: small(IconColor::Orange, IconShape::Triangle),
+        checkpoints: large(IconColor::Cyan, IconShape::Square),
+        waypoints: large(IconColor::Cyan, IconShape::Diamond),
+        exits: large(IconColor::Orange, IconShape::Triangle),
         essences: small(IconColor::Purple, IconShape::Hexagon),
         strongboxes: small(IconColor::Yellow, IconShape::Square),
         shrines: small(IconColor::Blue, IconShape::Cross),
@@ -113,7 +157,11 @@ impl ObjectIconStyle {
         expedition: small(IconColor::Brown, IconShape::Kite),
         delirium: small(IconColor::White, IconShape::Pentagon),
         ritual: small(IconColor::Red, IconShape::Circle),
-        supplies: small(IconColor::Green, IconShape::Square),
+        supplies: large(IconColor::Green, IconShape::Square),
+        vaal_beacons: small(IconColor::Red, IconShape::Cross),
+        // Same look as the game's generic boss room icon.
+        boss_rooms: large(IconColor::Red, IconShape::UpsideDownHouse),
+        landmarks: small(IconColor::Cyan, IconShape::UpsideDownHouse),
         quest: small(IconColor::Yellow, IconShape::UpsideDownHouse),
     };
 
@@ -131,6 +179,9 @@ impl ObjectIconStyle {
             ObjectKind::Delirium => &self.delirium,
             ObjectKind::Ritual => &self.ritual,
             ObjectKind::Supplies => &self.supplies,
+            ObjectKind::VaalBeacons => &self.vaal_beacons,
+            ObjectKind::BossRooms => &self.boss_rooms,
+            ObjectKind::Landmarks => &self.landmarks,
             ObjectKind::Quest => &self.quest,
         }
     }
@@ -149,6 +200,9 @@ impl ObjectIconStyle {
             ObjectKind::Delirium => &mut self.delirium,
             ObjectKind::Ritual => &mut self.ritual,
             ObjectKind::Supplies => &mut self.supplies,
+            ObjectKind::VaalBeacons => &mut self.vaal_beacons,
+            ObjectKind::BossRooms => &mut self.boss_rooms,
+            ObjectKind::Landmarks => &mut self.landmarks,
             ObjectKind::Quest => &mut self.quest,
         }
     }
@@ -270,11 +324,6 @@ const ROOTS: &[(ObjectKind, &str, &[Hook])] = &[
     (
         ObjectKind::Checkpoints,
         "metadata/miscellaneousobjects/checkpoints/checkpoint_endgame.ot",
-        &[],
-    ),
-    (
-        ObjectKind::Checkpoints,
-        "metadata/miscellaneousobjects/checkpoints/checkpoint_endgame_boss.ot",
         &[],
     ),
     (
@@ -495,16 +544,43 @@ const ROOTS: &[(ObjectKind, &str, &[Hook])] = &[
         "metadata/chests/conquerors/supplieschestbase.ot",
         &[],
     ),
+    (
+        ObjectKind::VaalBeacons,
+        "metadata/miscellaneousobjects/leagueincursionnew/incursionpedestalencounter.ot",
+        &[],
+    ),
+    (
+        ObjectKind::BossRooms,
+        "metadata/miscellaneousobjects/bossroomminimapicon.ot",
+        &[],
+    ),
+    (
+        ObjectKind::BossRooms,
+        "metadata/miscellaneousobjects/bossroomminimapiconsecond.ot",
+        &[],
+    ),
+    // Most maps have no boss room object, only this checkpoint at the arena.
+    (
+        ObjectKind::BossRooms,
+        "metadata/miscellaneousobjects/checkpoints/checkpoint_endgame_boss.ot",
+        &[],
+    ),
+    (
+        ObjectKind::Landmarks,
+        "metadata/miscellaneousobjects/secretroomminimapicon.ot",
+        &[],
+    ),
 ];
 
 #[derive(Debug, Default)]
 pub(super) struct ObjectPlan {
     files: HashMap<String, FilePlan>,
+    pub(super) far: Option<FarMarkers>,
 }
 
 impl ObjectPlan {
     pub(super) fn targets(&self, path: &str) -> bool {
-        self.files.contains_key(path)
+        self.files.contains_key(path) || (self.far.is_some() && far_markers::is_far_file(path))
     }
 }
 
@@ -538,6 +614,8 @@ struct Template {
     /// Arguments of the client part's `SetMinimapIcon` calls.
     set_icons: Vec<String>,
     has_calls: bool,
+    /// Any of those calls hides or shows the icon.
+    toggles_icon: bool,
     /// Its own client handlers the patch may add to. A child's handler replaces the one it
     /// inherits, so adding one means copying what it replaces.
     handlers: Vec<OwnHandler>,
@@ -585,11 +663,17 @@ pub(super) fn plan_object_icons(
     if !wants_object_icons(options) {
         return ObjectPlan::default();
     }
+    // Without these files the objects still get their marker once they load.
+    let far = far_markers::wants_far_markers(options)
+        && far_markers::needed_templates().all(|path| templates.0.contains_key(&path))
+        && index
+            .file_by_path(&far_markers::MODEL.to_ascii_lowercase())
+            .is_some();
     let icons = store
         .read_file(index, ICON_TABLE_PATH)
         .map(|bytes| IconTable::parse(&bytes))
         .unwrap_or_default();
-    build_plan(&templates.0, &icons, options, style)
+    build_plan(&templates.0, &icons, options, style, far)
 }
 
 /// Every `metadata/*.ot` template, read once for both marker patches.
@@ -751,6 +835,7 @@ fn build_plan(
     icons: &IconTable,
     options: &PatchOptions,
     style: &ObjectIconStyle,
+    far: bool,
 ) -> ObjectPlan {
     let mut children: HashMap<&str, Vec<&str>> = HashMap::new();
     for (key, template) in templates {
@@ -813,6 +898,21 @@ fn build_plan(
     tops.sort_unstable();
 
     let mut plan = ObjectPlan::default();
+    if far {
+        plan.far = Some(FarMarkers::new(style));
+        plan.files.insert(
+            far_markers::CHARACTER.to_string(),
+            FilePlan {
+                inserts: vec![Insert {
+                    component: "BaseEvents",
+                    handler: CONSTRUCTION,
+                    code: far_markers::START.to_string(),
+                }],
+                mirror: false,
+                hide_on_set: Vec::new(),
+            },
+        );
+    }
     let mut claimed: HashSet<&str> = HashSet::new();
     for top in tops {
         planner.plan_tree(top, &roots, &mut claimed, &mut plan);
@@ -857,6 +957,23 @@ impl<'a> Planner<'a> {
 
     fn enabled(&self, kind: ObjectKind) -> bool {
         self.options.enabled(PatchId::ObjectIcons, kind.key())
+    }
+
+    /// Whether a place holding this template can be marked before its object loads. Flags and
+    /// transitions are only known from the loaded object. Doors that start closed and some
+    /// secrets hide their own icon, so exits and landmarks that do are left out too.
+    fn marks_far(&self, node: &Node<'a>, config: &IconConfig) -> bool {
+        self.enabled(node.kind)
+            && far_markers::is_far_kind(node.kind)
+            && node.hooks.is_empty()
+            && !config.start_hidden
+            && !config.has_flags()
+            && config.transition_hooks().is_empty()
+            && !(matches!(node.kind, ObjectKind::Exits | ObjectKind::Landmarks)
+                && self
+                    .ancestors(node.key)
+                    .into_iter()
+                    .any(|ancestor| self.templates[ancestor].toggles_icon))
     }
 
     fn is_quest_chest(&self, node: &Node<'a>) -> bool {
@@ -1019,6 +1136,16 @@ impl<'a> Planner<'a> {
             owners.insert(node.key, (config, code));
         }
 
+        let mut has_far = false;
+        if let Some(far) = &mut plan.far {
+            for node in &nodes {
+                if self.marks_far(node, &owners[node.owner_key].0) {
+                    far.add(node.key, node.kind);
+                    has_far = true;
+                }
+            }
+        }
+
         let mut files: Vec<(&'a str, FilePlan)> = Vec::new();
         for node in &nodes {
             let template = &self.templates[node.key];
@@ -1107,7 +1234,7 @@ impl<'a> Planner<'a> {
         let mut sync = Some(Insert {
             component: "Functions",
             handler: "tps_obj_sync",
-            code: sync_code(&icons),
+            code: sync_code(&icons, has_far),
         });
         for (key, mut file) in files {
             // The top is an owner, so its file is always here.
@@ -1205,9 +1332,16 @@ fn is_quest_icon(name: &str) -> bool {
 /// Greyed out or finished icons, which the marker drops instead of copying.
 fn is_inactive(name: &str) -> bool {
     let name = name.to_ascii_lowercase();
-    ["inactive", "deactiv", "notactive", "finished"]
-        .iter()
-        .any(|word| name.contains(word))
+    [
+        "inactive",
+        "deactiv",
+        "notactive",
+        "finished",
+        "complete",
+        "grey",
+    ]
+    .iter()
+    .any(|word| name.contains(word))
 }
 
 const CLEAR: &str = "this.tps_obj_poll_on = 0; IfExists( this.tps_obj, () { this.tps_obj.HideMinimapIcon(); this.tps_obj.Delete(); this.tps_obj = null; } );";
@@ -1229,7 +1363,7 @@ fn action_code(action: Action) -> String {
 
 /// Runs whenever a marker setting changes. Variables are set before construction may finish,
 /// so nothing spawns until an owner's construction marks the object ready.
-fn sync_code(icons: &[String]) -> String {
+fn sync_code(icons: &[String], far: bool) -> String {
     let mut set_icons = String::new();
     for (code, icon) in icons.iter().enumerate() {
         let _ = writeln!(
@@ -1237,6 +1371,14 @@ fn sync_code(icons: &[String]) -> String {
             "\t\tIf( this.tps_obj_icon == {code}, () {{ this.tps_obj.SetMinimapIcon( {icon} ); }} );"
         );
     }
+    let (far_show, far_hide) = if far {
+        (
+            format!("\n\t\t{}", far_markers::SHOW),
+            format!("\n\t\t{}", far_markers::HIDE),
+        )
+    } else {
+        Default::default()
+    };
     format!(
         "IfExists( this.tps_obj_ready, ()
 {{
@@ -1250,11 +1392,11 @@ fn sync_code(icons: &[String]) -> String {
 			this.tps_obj = SpawnObject( '{MARKER}' );
 			this.tps_obj.SetLocation( this.GetLocation(), 1 );
 		}} );
-{set_icons}		this.tps_obj.ShowMinimapIcon();
+{set_icons}		this.tps_obj.ShowMinimapIcon();{far_show}
 	}} );
 	If( this.tps_obj_show == 0, ()
 	{{
-		IfExists( this.tps_obj, () {{ this.tps_obj.HideMinimapIcon(); }} );
+		IfExists( this.tps_obj, () {{ this.tps_obj.HideMinimapIcon(); }} );{far_hide}
 	}} );
 }} );"
     )
@@ -1351,11 +1493,16 @@ fn script_name(flag: &str) -> String {
 }
 
 pub(super) fn object_icons(path: &str, bytes: &[u8], plan: Option<&ObjectPlan>) -> Result<Vec<u8>> {
+    if let Some(far) = plan.and_then(|plan| plan.far.as_ref())
+        && let Some(out) = far.patch(path, bytes)?
+    {
+        return Ok(out);
+    }
     let Some(file) = plan.and_then(|plan| plan.files.get(path)) else {
         return Ok(bytes.to_vec());
     };
     let text = decode_utf16(bytes)?;
-    if text.contains(GUARD) {
+    if text.contains(GUARD) || text.contains(far_markers::GUARD) {
         return Ok(bytes.to_vec());
     }
     Ok(patch_text(&text, file).map_or_else(|| bytes.to_vec(), |out| encode_utf16_bom(&out)))
@@ -1552,8 +1699,9 @@ fn scan_template(path: &str, text: &str) -> Option<Template> {
     for client in clients {
         for call in calls(text, &mask, client.inner()) {
             template.has_calls = true;
-            if let CallKind::Set(icon) = call.kind {
-                template.set_icons.push(icon.to_string());
+            match call.kind {
+                CallKind::Set(icon) => template.set_icons.push(icon.to_string()),
+                CallKind::Hide | CallKind::Show => template.toggles_icon = true,
             }
         }
         for component in blocks(text, &mask, client.inner())? {
@@ -2048,7 +2196,7 @@ mod tests {
             .collect();
         let names: Vec<String> = (0..10).map(|row| format!("Row{row}")).collect();
         let icons = IconTable { names };
-        build_plan(&templates, &icons, &options(on), style)
+        build_plan(&templates, &icons, &options(on), style, false)
     }
 
     fn patched(plan: &ObjectPlan, path: &str, text: &str) -> String {
@@ -2144,6 +2292,147 @@ mod tests {
         bytes.extend(rows);
         bytes.extend(heap);
         bytes
+    }
+
+    #[test]
+    fn far_markers_cover_only_places_known_before_they_load() {
+        const EXIT: &str = "metadata/miscellaneousobjects/areatransition.ot";
+        const DOOR: &str = "metadata/doors/door.ot";
+        const FLAGGED: &str = "metadata/doors/flagged.ot";
+        const CHECKPOINT: &str = "metadata/miscellaneousobjects/checkpointbase.ot";
+        const SHRINE: &str = "metadata/shrines/shrine.ot";
+        const SECRET: &str = "metadata/miscellaneousobjects/secretroomminimapicon.ot";
+        const FOUND: &str = "metadata/secrets/found.ot";
+        const LATE: &str = "metadata/secrets/late.ot";
+        let base = "version 3\nextends \"nothing\"\n\nBaseEvents\n{\n}\n\nMinimapIcon\n{\n}\n";
+        let door = "version 3\nextends \"Metadata/MiscellaneousObjects/AreaTransition\"\n\nclient\n{\n\tBaseEvents\n\t{\n\t\ton_construction_complete = { HideMinimapIcon(); }\n\t}\n}\n";
+        let flagged = "version 3\nextends \"Metadata/MiscellaneousObjects/AreaTransition\"\n\nMinimapIcon\n{\n\tshow_flag = \"Open\"\n}\n";
+        let secret = |call: &str| {
+            format!(
+                "version 3\nextends \"Metadata/MiscellaneousObjects/SecretRoomMinimapIcon\"\n\nclient\n{{\n\tStateMachine\n\t{{\n\t\ton_state_a_1 = {{ {call}; }}\n\t}}\n}}\n"
+            )
+        };
+        let found = secret("SetMinimapIcon( LandmarkInactive )");
+        let late = secret("ShowMinimapIcon()");
+        let files = [
+            (EXIT, base),
+            (DOOR, door),
+            (FLAGGED, flagged),
+            (CHECKPOINT, base),
+            (SHRINE, base),
+            (
+                far_markers::CHARACTER,
+                "version 3\nextends \"nothing\"\n\nclient\n{\n\tRender\n\t{\n\t}\n}\n",
+            ),
+            (SECRET, base),
+            (FOUND, &found),
+            (LATE, &late),
+        ];
+        let templates: HashMap<String, Template> = files
+            .iter()
+            .map(|(path, text)| template(path, text))
+            .collect();
+        let build = |on: &[ObjectKind], far: bool| {
+            build_plan(
+                &templates,
+                &IconTable::default(),
+                &options(on),
+                &ObjectIconStyle::DEFAULT,
+                far,
+            )
+        };
+        let room = |plan: &ObjectPlan| {
+            let mut text = "version 36\n".to_string();
+            for (path, _) in &files {
+                let name = path.trim_end_matches(".ot");
+                let _ = writeln!(text, "1 2 0 \"m.ao\" \"{name}\" 0");
+            }
+            text.push_str("-1\n");
+            let path = "metadata/terrain/maps/a/rooms/a.arm";
+            let out = object_icons(path, &encode_utf16_bom(&text), Some(plan)).unwrap();
+            let out = decode_utf16(&out).unwrap();
+            ["spot1", "spot3", "spot4", "zoom_node", "Ruler"]
+                .map(|carrier| out.matches(&format!("/{carrier}\"")).count())
+        };
+        let kinds = [
+            ObjectKind::Exits,
+            ObjectKind::Checkpoints,
+            ObjectKind::Shrines,
+        ];
+
+        let plan = build(&kinds, true);
+        assert_eq!(room(&plan), [0, 1, 0, 1, 0]);
+        let character = patched(&plan, far_markers::CHARACTER, files[5].1);
+        assert!(
+            far_markers::START
+                .lines()
+                .all(|line| handler(&character, CONSTRUCTION).contains(line)),
+            "{character}"
+        );
+        let sync = patched(&plan, CHECKPOINT, base);
+        let shown = block(&sync, "If( this.tps_obj_show == 1, ()");
+        assert!(shown.contains(far_markers::SHOW) && !shown.contains(far_markers::HIDE));
+        let hidden = block(&sync, "If( this.tps_obj_show == 0, ()");
+        assert!(hidden.contains(far_markers::HIDE) && !hidden.contains(far_markers::SHOW));
+        assert_syncs(&sync);
+        assert!(!patched(&plan, SHRINE, base).contains(far_markers::GUARD));
+
+        assert_eq!(room(&build(&[ObjectKind::Exits], true)), [0, 0, 0, 1, 0]);
+        let landmarks = build(&[ObjectKind::Landmarks], true);
+        assert_eq!(room(&landmarks), [0, 0, 0, 0, 2]);
+        let plan = build(&kinds, false);
+        assert_eq!(room(&plan), [0; 5]);
+        assert!(!plan.targets(far_markers::CHARACTER));
+        assert!(!plan.targets("metadata/terrain/maps/a/rooms/a.arm"));
+        assert!(plan.targets(CHECKPOINT));
+        assert!(!patched(&plan, CHECKPOINT, base).contains(far_markers::GUARD));
+    }
+
+    #[test]
+    fn a_missing_file_leaves_only_the_nearby_markers() {
+        const CHECKPOINT: &str = "metadata/miscellaneousobjects/checkpointbase.ot";
+        let base = "version 3\r\nextends \"nothing\"\r\n\r\nBaseEvents\r\n{\r\n}\r\n";
+        let model = far_markers::MODEL.to_ascii_lowercase();
+        let needed: Vec<String> = far_markers::needed_templates().collect();
+        assert_eq!(needed.len(), 8);
+        let far = |missing: &str, on: &[ObjectKind]| {
+            let files: Vec<(&str, &str)> = needed
+                .iter()
+                .map(String::as_str)
+                .chain([CHECKPOINT])
+                .filter(|path| *path != missing)
+                .map(|path| (path, base))
+                .collect();
+            let model = if missing == model { "other.ao" } else { &model };
+            let plan = plan_object_icons(
+                &BundleStore::new("/none"),
+                &BundleIndex::for_test_paths(&[(model, "a", 12)]),
+                &Templates::from_texts(&files),
+                &options(on),
+                &ObjectIconStyle::DEFAULT,
+            );
+            assert_eq!(
+                plan.targets(CHECKPOINT),
+                on.contains(&ObjectKind::Checkpoints)
+            );
+            plan.far.is_some()
+        };
+        assert!(far("", &[ObjectKind::Checkpoints]));
+        assert!(!far("", &[ObjectKind::Shrines]));
+        for missing in needed.iter().chain([&model]) {
+            assert!(!far(missing, &[ObjectKind::Checkpoints]), "{missing}");
+        }
+    }
+
+    #[test]
+    fn the_list_says_which_kinds_show_across_the_whole_map() {
+        for kind in ObjectKind::ALL {
+            assert_eq!(
+                kind.reach() != ObjectReach::Near,
+                far_markers::is_far_kind(kind),
+                "{kind:?}"
+            );
+        }
     }
 
     /// An essence monolith.
@@ -2580,6 +2869,7 @@ mod tests {
             &icons,
             &options(&[ObjectKind::Quest, ObjectKind::Ritual]),
             &ObjectIconStyle::DEFAULT,
+            false,
         );
         assert!(plan.targets(quest) && plan.targets(altar));
         let out = patched(&plan, quest, quest_text);
@@ -2879,12 +3169,12 @@ mod tests {
             ("create_state_detonate_1", hide),
         ];
         let simulacrum_shard = [("create_state_visible_1", delirium.as_str())];
-        let checkpoint = "LootFilterSmallPinkStar";
+        let checkpoint = "LootFilterLargeCyanSquare";
         let essence = "LootFilterSmallPurpleHexagon";
         let strongbox = "LootFilterSmallYellowSquare";
         let red_moon = "LootFilterSmallRedMoon";
         let pentagon = "LootFilterSmallWhitePentagon";
-        let triangle = "LootFilterSmallOrangeTriangle";
+        let triangle = "LootFilterLargeOrangeTriangle";
         let chyme_return = [
             ("on_state_visible_0", hide),
             ("create_state_visible_0", hide),
@@ -2913,12 +3203,6 @@ mod tests {
             ),
             (
                 ObjectKind::Checkpoints,
-                "metadata/miscellaneousobjects/checkpoints/checkpoint_endgame_boss.ot",
-                checkpoint,
-                &[],
-            ),
-            (
-                ObjectKind::Checkpoints,
                 "metadata/miscellaneousobjects/checkpoints/checkpoint_incursion.ot",
                 checkpoint,
                 &[],
@@ -2926,13 +3210,13 @@ mod tests {
             (
                 ObjectKind::Waypoints,
                 "metadata/miscellaneousobjects/waypoint.ot",
-                "LootFilterSmallCyanDiamond",
+                "LootFilterLargeCyanDiamond",
                 &[],
             ),
             (
                 ObjectKind::Waypoints,
                 "metadata/miscellaneousobjects/waypoint_longactivationradius.ot",
-                "LootFilterSmallCyanDiamond",
+                "LootFilterLargeCyanDiamond",
                 &[],
             ),
             (
@@ -3172,7 +3456,37 @@ mod tests {
             (
                 ObjectKind::Supplies,
                 "metadata/chests/conquerors/supplieschestbase.ot",
-                "LootFilterSmallGreenSquare",
+                "LootFilterLargeGreenSquare",
+                &[],
+            ),
+            (
+                ObjectKind::VaalBeacons,
+                "metadata/miscellaneousobjects/leagueincursionnew/incursionpedestalencounter.ot",
+                "LootFilterSmallRedCross",
+                &[],
+            ),
+            (
+                ObjectKind::BossRooms,
+                "metadata/miscellaneousobjects/bossroomminimapicon.ot",
+                "LootFilterLargeRedUpsideDownHouse",
+                &[],
+            ),
+            (
+                ObjectKind::BossRooms,
+                "metadata/miscellaneousobjects/bossroomminimapiconsecond.ot",
+                "LootFilterLargeRedUpsideDownHouse",
+                &[],
+            ),
+            (
+                ObjectKind::BossRooms,
+                "metadata/miscellaneousobjects/checkpoints/checkpoint_endgame_boss.ot",
+                "LootFilterLargeRedUpsideDownHouse",
+                &[],
+            ),
+            (
+                ObjectKind::Landmarks,
+                "metadata/miscellaneousobjects/secretroomminimapicon.ot",
+                "LootFilterSmallCyanUpsideDownHouse",
                 &[],
             ),
             (
@@ -3271,7 +3585,7 @@ mod tests {
         }
 
         let out = patched(&plan, SUPPLIES, SUPPLIES_TEXT);
-        assert!(out.contains("this.tps_obj.SetMinimapIcon( LootFilterSmallGreenSquare )"));
+        assert!(out.contains("this.tps_obj.SetMinimapIcon( LootFilterLargeGreenSquare )"));
         let out = collapsed(&out);
         assert!(
             out.contains("on_or_create_state_unlocked_0 = { DisableTargetable(); }"),
@@ -3294,6 +3608,151 @@ mod tests {
         );
         assert!(strongboxes.targets(strongbox));
         assert!(!strongboxes.targets(SUPPLIES));
+    }
+
+    const VAAL_BEACON: &str =
+        "metadata/miscellaneousobjects/leagueincursionnew/incursionpedestalencounter.ot";
+    /// The parts of the game's file that touch the icon, the construction or the states.
+    const VAAL_BEACON_TEXT: &str = r#"version 3
+extends "nothing"
+
+BaseEvents
+{
+	server_only = true
+	on_construction_complete = { this.AddNamedTask( 'AnimatedHeightHull' ); globals.number_incursion_vaal_beacons_spawned += 1; }
+}
+
+StateMachine
+{
+	define_shared_checkpoint_state = "activated;"
+	per_player_quest_flag_state_open_1 = "IncursionPortalOpen"
+}
+
+MinimapIcon
+{
+	icon = "IncursionArchitectUpgrade"
+}
+
+client
+{
+	Render {}
+
+	StateMachine
+	{
+		on_or_create_state_activated_2 =
+		{
+			EnableTargetable();
+			PlayAnimation( ready_to_interact_01 );
+		}
+
+		on_or_create_state_activated_3 =
+		{
+			QueueAnimation( idle_01 );
+			SetMinimapIcon( IncursionEncounterComplete );
+		}
+	}
+
+	Functions
+	{
+		encounter_complete = { EnableTargetable(); }
+	}
+}
+"#;
+
+    #[test]
+    fn vaal_beacons_drop_the_marker_when_energised() {
+        let shrine = "metadata/miscellaneousobjects/leagueincursionnew/atzirishrineencounter.ot";
+        let files = [
+            (VAAL_BEACON, VAAL_BEACON_TEXT),
+            (
+                shrine,
+                "version 3\nextends \"nothing\"\n\nBaseEvents\n{\n}\n\nMinimapIcon\n{\n\ticon = \"IncursionArchitectUpgrade\"\n}\n",
+            ),
+        ];
+        let plan = plan_for(
+            &files,
+            &[ObjectKind::VaalBeacons],
+            &ObjectIconStyle::DEFAULT,
+        );
+        assert!(!plan.targets(shrine));
+
+        let out = patched(&plan, VAAL_BEACON, VAAL_BEACON_TEXT).replace("\r\n", "\n");
+        let (shared, client) = out.split_once("\nclient\n").unwrap();
+        assert_eq!(
+            shared,
+            VAAL_BEACON_TEXT.split_once("\nclient\n").unwrap().0,
+            "the shared part stays as shipped"
+        );
+        let client = collapsed(client);
+        assert!(client.contains("this.tps_obj.SetMinimapIcon( LootFilterSmallRedCross )"));
+        assert!(client.contains(
+            "on_or_create_state_activated_2 = { EnableTargetable(); PlayAnimation( ready_to_interact_01 ); }"
+        ), "{client}");
+        assert!(client.contains(
+            "SetMinimapIcon( IncursionEncounterComplete ); this.tps_obj_seen = 1; this.tps_obj_vis = 0; Call( tps_obj_sync ); }"
+        ), "{client}");
+        assert_eq!(client.matches("Functions {").count(), 1, "{client}");
+        assert_cleans_up(&collapsed(&out));
+        assert!(balanced(&out));
+    }
+
+    #[test]
+    fn boss_rooms_drop_the_marker_when_the_boss_dies() {
+        let generic = "metadata/miscellaneousobjects/bossroomminimapicon.ot";
+        let generic_text = "version 3\nextends \"nothing\"\n\nBaseEvents\n{\n\tserver_only = true\n}\n\nMinimapIcon\n{\n\ticon = \"LootFilterLargeRedUpsideDownHouse\"\n}\n\nStateMachine\n{\n\tdefine_shared_state = \"boss_dead;\"\n}\n\nclient\n{\n\tStateMachine\n\t{\n\t\ton_or_create_state_boss_dead_1 = { SetMinimapIcon( LootFilterLargeGreyUpsideDownHouse ); }\n\t}\n}\n";
+        let campaign = "metadata/monsters/crowbell/objects/bossroomminimapicon.ot";
+        let campaign_text = "version 3\nextends \"Metadata/MiscellaneousObjects/BossRoomMinimapIcon\"\n\nMinimapIcon\n{\n\ticon = \"CrowbellActive\"\n}\n\nclient\n{\n\tStateMachine\n\t{\n\t\ton_or_create_state_boss_dead_1 = { SetMinimapIcon( CrowbellInactive ); }\n\t}\n}\n";
+        let secret = "metadata/miscellaneousobjects/secretroomminimapicon.ot";
+        let files = [
+            (generic, generic_text),
+            (campaign, campaign_text),
+            (
+                secret,
+                "version 3\nextends \"nothing\"\n\nBaseEvents\n{\n}\n\nMinimapIcon\n{\n\ticon = 1\n}\n",
+            ),
+        ];
+        let plan = plan_for(&files, &[ObjectKind::BossRooms], &ObjectIconStyle::DEFAULT);
+        assert!(!plan.targets(secret));
+        for (path, text, dead) in [
+            (generic, generic_text, "LootFilterLargeGreyUpsideDownHouse"),
+            (campaign, campaign_text, "CrowbellInactive"),
+        ] {
+            let out = patched(&plan, path, text);
+            assert!(balanced(&out), "{path}");
+            let out = collapsed(&out);
+            assert!(out.contains(&format!(
+                "on_or_create_state_boss_dead_1 = {{ SetMinimapIcon( {dead} ); this.tps_obj_seen = 1; this.tps_obj_vis = 0; Call( tps_obj_sync ); }}"
+            )), "{out}");
+            assert_cleans_up(&out);
+        }
+    }
+
+    #[test]
+    fn landmarks_drop_the_marker_once_found() {
+        let base = "metadata/miscellaneousobjects/secretroomminimapicon.ot";
+        let second = "metadata/miscellaneousobjects/secretroomminimapicon2.ot";
+        let hut = "metadata/terrain/gallows/act1/1_4/objects/secretroomminimapicon.ot";
+        let hut_text = "version 3\nextends \"Metadata/MiscellaneousObjects/SecretRoomMinimapIcon2\"\n\nMinimapIcon\n{\n\ticon = \"OldForestWitchHutLandmarkActive\"\n}\n\nclient\n{\n\tStateMachine\n\t{\n\t\ton_or_create_state_secret_activated_1 = { SetMinimapIcon( OldForestWitchHutLandmarkInactive ); }\n\t}\n}\n";
+        let files = [
+            (
+                base,
+                "version 3\nextends \"nothing\"\n\nBaseEvents\n{\n\tserver_only = true\n}\n\nStateMachine\n{\n\tdefine_shared_state = \"secret_activated;\"\n}\n",
+            ),
+            (
+                second,
+                "version 3\nextends \"Metadata/MiscellaneousObjects/SecretRoomMinimapIcon\"\n",
+            ),
+            (hut, hut_text),
+        ];
+        let plan = plan_for(&files, &[ObjectKind::Landmarks], &ObjectIconStyle::DEFAULT);
+        let out = patched(&plan, hut, hut_text);
+        assert!(balanced(&out));
+        assert!(collapsed(&out).contains(
+            "SetMinimapIcon( OldForestWitchHutLandmarkInactive ); this.tps_obj_seen = 1; this.tps_obj_vis = 0; Call( tps_obj_sync ); }"
+        ), "{out}");
+        assert_cleans_up(&collapsed(&out));
+
+        assert!(!PatchOptions::new().enabled(PatchId::ObjectIcons, ObjectKind::Landmarks.key()));
     }
 
     const CHYME_RETURN: &str =

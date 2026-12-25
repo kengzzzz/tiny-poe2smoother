@@ -6,10 +6,10 @@ use tiny_poe2smoother::patches::{
 
 use super::settings;
 use super::theme::{self, palette};
-use super::widgets::{self, count_label, small_action};
+use super::widgets::{self, small_action};
 use crate::{ColorRowRef, EffectsEditorTab, GuiApp};
 
-const COLOR_ROW_HEIGHT: f32 = 26.0;
+pub(super) const COLOR_ROW_HEIGHT: f32 = 26.0;
 /// Card margins and strokes, the gap and button row under every list, and room to the window edge.
 const DIALOG_RESERVED_HEIGHT: f32 = 2.0 * 21.0 + 6.0 + 10.0 + 34.0 + 2.0 * 12.0;
 /// A list dialog's height from its top to the end of its list on a tall window. It gives the
@@ -37,11 +37,11 @@ pub fn draw_color_editor(app: &mut GuiApp, ctx: &egui::Context) {
             if app.catalog_task.is_some() {
                 ui.horizontal(|ui| {
                     ui.add(egui::Spinner::new().color(palette::ACCENT));
-                    ui.label(theme::caption_text("Loading mod catalog from game files…"));
+                    ui.label(theme::caption_text("Loading mods…"));
                 });
                 ui.add_space(4.0);
             } else if let Some(error) = &app.catalog_error {
-                if catalog_error_row(ui, "Mod catalog", error, "") {
+                if catalog_error_row(ui, "Mod list", error, "") {
                     app.catalog_error = None;
                     app.ensure_catalog_loading();
                 }
@@ -53,15 +53,12 @@ pub fn draw_color_editor(app: &mut GuiApp, ctx: &egui::Context) {
             let colored = app.color_mods.iter().filter(|entry| entry.enabled).count();
             ui.label(theme::caption_text(&format!("{colored} colored")));
             ui.add_space(4.0);
-            egui::ScrollArea::vertical()
-                .max_height(list_max_height(ui))
-                .auto_shrink([false, false])
-                .show_rows(ui, COLOR_ROW_HEIGHT, row_count, |ui, range| {
-                    for i in range {
-                        let row = app.color_filter_rows[i];
-                        draw_color_mod_list_row(app, ui, row);
-                    }
-                });
+            list_scroll_area(ui).show_rows(ui, COLOR_ROW_HEIGHT, row_count, |ui, range| {
+                for i in range {
+                    let row = app.color_filter_rows[i];
+                    draw_color_mod_list_row(app, ui, row);
+                }
+            });
 
             ui.add_space(10.0);
             widgets::button_row(ui, |ui| {
@@ -157,7 +154,7 @@ const EFFECTS_SKILLS_DESCRIPTION: &str =
 const EFFECTS_MONSTERS_DESCRIPTION: &str = "Checked monsters keep their original look. Effects they share \
      stay original for every monster that uses them. Monsters not listed stay toned down.";
 const EFFECTS_OTHERS_DESCRIPTION: &str = "Effects shared by several skills or monsters. Keeping one keeps it \
-     for everything that uses it, including its particles with Remove all particles on.";
+     for everything that uses it, even with Remove all particles on.";
 const MTX_DESCRIPTION: &str = "Checked MTX keep their original look. A kept MTX also keeps the files \
      it uses, even with other settings on.";
 const SEARCH_HELP: &str =
@@ -230,7 +227,7 @@ fn draw_effects_skills_tab(app: &mut GuiApp, ui: &mut egui::Ui) {
     if app.effect_catalog_task.is_some() {
         ui.horizontal(|ui| {
             ui.add(egui::Spinner::new().color(palette::ACCENT));
-            ui.label(theme::caption_text("Loading skill list from game files…"));
+            ui.label(theme::caption_text("Loading skills…"));
         });
         ui.add_space(4.0);
     } else if let Some(error) = &app.effect_catalog_error {
@@ -244,16 +241,14 @@ fn draw_effects_skills_tab(app: &mut GuiApp, ui: &mut egui::Ui) {
     if app.other_catalog_task.is_some() {
         ui.horizontal(|ui| {
             ui.add(egui::Spinner::new().color(palette::ACCENT));
-            ui.label(theme::caption_text(
-                "Loading shared effects for cross-tab preservation…",
-            ));
+            ui.label(theme::caption_text("Loading shared effects…"));
         });
         ui.add_space(4.0);
     } else if app.effect_catalog.is_some()
         && app.other_catalog.is_none()
         && let Some(error) = &app.other_catalog_error
     {
-        let note = ". Reductions that need them stay pending.";
+        let note = NEEDS_LIST;
         if catalog_error_row(ui, "Shared effects", error, note) {
             app.other_catalog_error = None;
             app.ensure_other_effect_catalog_loading();
@@ -279,15 +274,13 @@ fn draw_effects_skills_tab(app: &mut GuiApp, ui: &mut egui::Ui) {
     );
     if !can_bulk_reduce && row_count > 0 {
         ui.label(theme::caption_text(
-            "Waiting for the skill and shared lists to keep sibling visuals. Reducing stays pending.",
+            "Some effects can't be reduced until both lists are loaded.",
         ));
     }
     ui.add_space(4.0);
     // Per-tab salt, or the lists would share one scroll offset.
-    egui::ScrollArea::vertical()
+    list_scroll_area(ui)
         .id_salt("effects_skills_list")
-        .max_height(list_max_height(ui))
-        .auto_shrink([false, false])
         .show_rows(ui, COLOR_ROW_HEIGHT, row_count, |ui, range| {
             for i in range {
                 let idx = app.effects_filter_rows[i];
@@ -376,9 +369,7 @@ fn draw_effects_others_tab(app: &mut GuiApp, ui: &mut egui::Ui) {
     if app.other_catalog_task.is_some() {
         ui.horizontal(|ui| {
             ui.add(egui::Spinner::new().color(palette::ACCENT));
-            ui.label(theme::caption_text(
-                "Loading shared effects list from game files…",
-            ));
+            ui.label(theme::caption_text("Loading shared effects…"));
         });
         ui.add_space(4.0);
     } else if let Some(error) = &app.other_catalog_error {
@@ -392,16 +383,14 @@ fn draw_effects_others_tab(app: &mut GuiApp, ui: &mut egui::Ui) {
     if app.effect_catalog_task.is_some() {
         ui.horizontal(|ui| {
             ui.add(egui::Spinner::new().color(palette::ACCENT));
-            ui.label(theme::caption_text(
-                "Loading skill list for cross-tab preservation…",
-            ));
+            ui.label(theme::caption_text("Loading skills…"));
         });
         ui.add_space(4.0);
     } else if app.other_catalog.is_some()
         && app.effect_catalog.is_none()
         && let Some(error) = &app.effect_catalog_error
     {
-        let note = ". Reductions that need it stay pending.";
+        let note = NEEDS_LIST;
         if catalog_error_row(ui, "Skill list", error, note) {
             app.effect_catalog_error = None;
             app.ensure_effect_catalog_loading();
@@ -427,15 +416,13 @@ fn draw_effects_others_tab(app: &mut GuiApp, ui: &mut egui::Ui) {
     );
     if !can_bulk_reduce && row_count > 0 {
         ui.label(theme::caption_text(
-            "Waiting for the skill and shared lists to keep sibling visuals. Reducing stays pending.",
+            "Some effects can't be reduced until both lists are loaded.",
         ));
     }
     ui.add_space(4.0);
     // Per-tab salt, or the lists would share one scroll offset.
-    egui::ScrollArea::vertical()
+    list_scroll_area(ui)
         .id_salt("effects_others_list")
-        .max_height(list_max_height(ui))
-        .auto_shrink([false, false])
         .show_rows(ui, COLOR_ROW_HEIGHT, row_count, |ui, range| {
             for i in range {
                 let idx = app.others_filter_rows[i];
@@ -523,7 +510,7 @@ fn draw_effects_monsters_tab(app: &mut GuiApp, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             ui.add(egui::Spinner::new().color(palette::ACCENT));
             ui.label(theme::caption_text(
-                "Loading monster list from game files… (first open takes a moment)",
+                "Loading monsters… The first time takes a moment.",
             ));
         });
         ui.add_space(4.0);
@@ -559,8 +546,8 @@ fn draw_effects_monsters_tab(app: &mut GuiApp, ui: &mut egui::Ui) {
                         egui::RichText::new(format!("Show unnamed ({unnamed_rows})")).size(11.5),
                     )
                     .on_hover_text(
-                        "Internal rows with no in-game name. While hidden, rows keeping \
-                         original visuals are still counted here.",
+                        "Monsters without a name in the game. The kept count includes them, even \
+                         while they are hidden.",
                     );
                 });
                 if !show && overridden > 0 {
@@ -568,8 +555,7 @@ fn draw_effects_monsters_tab(app: &mut GuiApp, ui: &mut egui::Ui) {
                         show = true;
                     }
                     ui.label(theme::caption_text(&format!(
-                        "{} keeping original visuals hidden",
-                        count_label(overridden, "unnamed row")
+                        "{overridden} kept but hidden"
                     )));
                 }
                 show_unnamed.set(show);
@@ -577,10 +563,8 @@ fn draw_effects_monsters_tab(app: &mut GuiApp, ui: &mut egui::Ui) {
         },
     );
     ui.add_space(4.0);
-    egui::ScrollArea::vertical()
+    list_scroll_area(ui)
         .id_salt("effects_monsters_list")
-        .max_height(list_max_height(ui))
-        .auto_shrink([false, false])
         .show_rows(ui, COLOR_ROW_HEIGHT, row_count, |ui, range| {
             for i in range {
                 let idx = app.monsters_filter_rows[i];
@@ -652,16 +636,17 @@ fn draw_mtx_tab(app: &mut GuiApp, ui: &mut egui::Ui) {
         },
     );
     ui.add_space(4.0);
-    egui::ScrollArea::vertical()
-        .id_salt("mtx_list")
-        .max_height(list_max_height(ui))
-        .auto_shrink([false, false])
-        .show_rows(ui, COLOR_ROW_HEIGHT, row_count, |ui, range| {
+    list_scroll_area(ui).id_salt("mtx_list").show_rows(
+        ui,
+        COLOR_ROW_HEIGHT,
+        row_count,
+        |ui, range| {
             for i in range {
                 let idx = app.mtx_filter_rows[i];
                 draw_mtx_list_row(app, ui, idx);
             }
-        });
+        },
+    );
 
     ui.add_space(10.0);
     widgets::button_row(ui, |ui| {
@@ -730,7 +715,7 @@ fn shown_kept(shown: usize, kept: usize) -> String {
 }
 
 /// A list only matters while its setting is on, so say so and offer to turn it on.
-fn off_banner(app: &mut GuiApp, ui: &mut egui::Ui, patch: PatchId, off: bool) {
+pub(super) fn off_banner(app: &mut GuiApp, ui: &mut egui::Ui, patch: PatchId, off: bool) {
     if !off {
         return;
     }
@@ -742,7 +727,7 @@ fn off_banner(app: &mut GuiApp, ui: &mut egui::Ui, patch: PatchId, off: bool) {
     ui.add_space(8.0);
 }
 
-fn draw_effects_list_header<L, R>(
+pub(super) fn draw_effects_list_header<L, R>(
     ui: &mut egui::Ui,
     add_left: impl FnOnce(&mut egui::Ui) -> L,
     add_right: impl FnOnce(&mut egui::Ui) -> R,
@@ -830,6 +815,18 @@ fn list_max_height(ui: &egui::Ui) -> f32 {
     (body - above).max(120.0)
 }
 
+/// The minimum keeps the height in the frames where a new dialog is still finding its place and
+/// has less room, which would move its buttons.
+pub(super) fn list_scroll_area(ui: &egui::Ui) -> egui::ScrollArea {
+    let height = list_max_height(ui);
+    egui::ScrollArea::vertical()
+        .min_scrolled_height(height)
+        .max_height(height)
+        .auto_shrink([false, false])
+}
+
+const NEEDS_LIST: &str = ". Some effects can't be reduced without this list.";
+
 /// Errors can carry several lines of help, so the row shows the first and hovers the rest.
 fn catalog_error_row(ui: &mut egui::Ui, list: &str, error: &str, note: &str) -> bool {
     let first = error
@@ -853,7 +850,7 @@ fn catalog_error_row(ui: &mut egui::Ui, list: &str, error: &str, note: &str) -> 
 fn row_hover(hover: &Arc<egui::RichText>, blocked: bool) -> egui::WidgetText {
     if blocked {
         format!(
-            "{}\nWaiting for skill/shared lists to preserve sibling visuals…",
+            "{}\nThis can't be reduced until both lists are loaded.",
             hover.text()
         )
         .into()

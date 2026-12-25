@@ -1,3 +1,4 @@
+use super::atlas_nodes::{self, plan_atlas_nodes};
 use super::catalog::{PatchChange, PatchId, PatchParams, PatchSet, patch_label};
 use super::color_mods::ColorMatcher;
 use super::effect_dependencies::resolve_full_effect_dependencies;
@@ -71,12 +72,17 @@ pub fn compute_patch_set(
                 .transpose()?,
         )
     };
+    let atlas = patches
+        .contains(&PatchId::AtlasNodes)
+        .then(|| plan_atlas_nodes(store, index, &params.atlas))
+        .transpose()?;
     let ctx = TransformCtx {
         zoom: params.zoom,
         minimap: &params.minimap,
         monster_icons: &params.monster_icons,
         monsters: monsters.as_ref(),
         objects: objects.as_ref(),
+        atlas: atlas.as_ref(),
         options: &params.options,
         color: color_matcher.as_ref(),
         effects: effects_filter.as_ref(),
@@ -208,6 +214,8 @@ fn collect_patch_targets(
                     .push(((*path).to_string(), file));
             } else if is_loading_screen_gear(path) {
                 return Err(gears_unsupported(path, "is missing"));
+            } else if patch == PatchId::AtlasNodes {
+                return Err(atlas_nodes::unsupported(path, "is missing"));
             } else if patch == PatchId::LoadingScreen {
                 return Err(no_matching_files(patch));
             }
@@ -341,6 +349,7 @@ fn dedup_candidates(candidates: Vec<(String, BundleFile)>) -> Vec<(String, Bundl
 
 #[cfg(test)]
 mod tests {
+    use super::super::atlas_nodes::ATLAS_NODE_TARGETS;
     use super::super::targeting::LOADING_SCREEN_GEARS;
     use super::*;
 
@@ -502,6 +511,26 @@ mod tests {
                 err.starts_with("patch 'loading-screen' has no matching files"),
                 "{err}"
             );
+        }
+    }
+
+    /// A node pointing at a frame row that was never added could crash the game.
+    #[test]
+    fn atlas_nodes_need_every_file() {
+        let all = ATLAS_NODE_TARGETS.map(|path| (path, "atlas", 12));
+        let collect = |files: &[(&str, &str, u32)]| {
+            let index = BundleIndex::for_test_paths(files);
+            collect_patch_targets(&index, &[PatchId::AtlasNodes], Filters::default())
+        };
+        assert_eq!(collect(&all).unwrap().len(), 4);
+        for missing in ATLAS_NODE_TARGETS {
+            let rest: Vec<_> = all
+                .iter()
+                .copied()
+                .filter(|&(path, ..)| path != missing)
+                .collect();
+            let err = collect(&rest).unwrap_err().to_string();
+            assert!(err.starts_with(&format!("{missing} is missing.")), "{err}");
         }
     }
 

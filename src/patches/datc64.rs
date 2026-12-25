@@ -95,6 +95,26 @@ pub fn with_strings(bytes: &[u8], edits: &[(usize, usize, &str)]) -> Option<Vec<
     Some(out)
 }
 
+/// Adds a row whose first cells hold `texts`. Its other cells are zero.
+pub fn with_row(bytes: &[u8], texts: &[&str]) -> Option<Vec<u8>> {
+    let table = parse_table(bytes)?;
+    if texts.len() * 8 > table.row_len {
+        return None;
+    }
+    let marker_pos = 4 + table.row_count * table.row_len;
+    let mut row = vec![0; table.row_len];
+    let mut heap = bytes[marker_pos..].to_vec();
+    for (cell, text) in row.as_chunks_mut::<8>().0.iter_mut().zip(texts) {
+        *cell = (heap.len() as u64).to_le_bytes();
+        for unit in text.encode_utf16() {
+            heap.extend_from_slice(&unit.to_le_bytes());
+        }
+        heap.extend_from_slice(&[0; 4]);
+    }
+    let row_count = u32::try_from(table.row_count + 1).ok()?;
+    Some([&row_count.to_le_bytes(), &bytes[4..marker_pos], &row, &heap].concat())
+}
+
 pub fn row_strings(row: &[u8], heap: &[u8]) -> Vec<String> {
     let mut out = Vec::new();
     for field in (0..row.len()).step_by(4) {
@@ -200,6 +220,26 @@ mod tests {
         assert!(out.ends_with(&[b'w', 0, 0, 0, 0, 0]));
         assert_eq!(with_strings(&bytes, &[(2, 0, "x")]), None);
         assert_eq!(with_strings(&bytes, &[(0, 9, "x")]), None);
+    }
+
+    #[test]
+    fn with_row_adds_one_row_and_keeps_the_others() {
+        let mut heap = ROW_HEAP_MARKER.to_vec();
+        let first = push_utf16(&mut heap, "First");
+        let mut bytes = 1u32.to_le_bytes().to_vec();
+        bytes.extend_from_slice(&first.to_le_bytes());
+        bytes.extend_from_slice(&[7; 12]);
+        bytes.extend_from_slice(&heap);
+
+        let out = with_row(&bytes, &["Second", "Third"]).unwrap();
+        let table = parse_table(&out).unwrap();
+        assert_eq!((table.row_count, table.row_len), (2, 20));
+        let rows: Vec<_> = table.rows().collect();
+        assert_eq!(rows[0], &bytes[4..24]);
+        assert_eq!(rows[1][16..], [0; 4]);
+        assert_eq!(row_strings(rows[1], table.heap()), ["Second", "Third"]);
+        assert_eq!(row_strings(rows[0], table.heap())[0], "First");
+        assert_eq!(with_row(&bytes, &["a", "b", "c"]), None);
     }
 
     #[test]

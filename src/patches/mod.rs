@@ -1,11 +1,14 @@
 mod apply;
+mod atlas_nodes;
 mod catalog;
 mod client_strings;
 mod color_mods;
 #[doc(hidden)]
 pub mod datc64;
+mod dds;
 mod effect_dependencies;
 mod effect_skills;
+mod far_markers;
 mod minimap;
 mod monster_effects;
 mod monster_icons;
@@ -17,6 +20,7 @@ mod text;
 mod transform;
 
 pub use apply::compute_patch_set;
+pub use atlas_nodes::{AtlasHighlight, AtlasNode, load_atlas_nodes};
 pub use catalog::{
     PatchChange, PatchId, PatchInfo, PatchOption, PatchOptions, PatchParams, PatchSet, ProfileInfo,
     SAVED_SETTINGS_VERSION, all_patches, all_profiles, parse_patch, parse_saved_patches,
@@ -37,7 +41,7 @@ pub use monster_effects::{
 };
 pub use monster_icons::{IconColor, IconShape, IconSize, MarkerIcon, MonsterIconStyle, Rarity};
 pub use mtx_effects::{MtxCatalogEntry, build_mtx_catalog};
-pub use object_icons::{ObjectIconStyle, ObjectKind};
+pub use object_icons::{ObjectIconStyle, ObjectKind, ObjectReach};
 pub use other_effects::{OtherEffectCatalogEntry, build_other_effect_catalog};
 pub(crate) use text::decode_utf16;
 pub use transform::audit_transform;

@@ -1,11 +1,14 @@
 #![cfg_attr(all(target_os = "windows", not(test)), windows_subsystem = "windows")]
 
+mod applied;
 mod gui;
 
+use applied::AppliedSettings;
 use eframe::egui;
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -18,14 +21,16 @@ use tiny_poe2smoother::app::{
 };
 use tiny_poe2smoother::install::display_path;
 use tiny_poe2smoother::patches::{
-    ColorModEntry, EffectLevel, EffectSkillCatalogEntry, EffectSkillOverride, MinimapStyle,
-    MonsterEffectCatalogEntry, MonsterEffectOverride, MonsterIconStyle, MtxCatalogEntry,
-    ObjectIconStyle, OtherEffectCatalogEntry, PatchId, PatchOptions, PatchParams, ProfileInfo,
-    SAVED_SETTINGS_VERSION, all_patches, all_profiles, default_color_mods, display_stat_text,
-    merge_with_defaults, parse_saved_patches, patch_info,
+    AtlasHighlight, AtlasNode, ColorModEntry, EffectLevel, EffectSkillCatalogEntry,
+    EffectSkillOverride, MinimapStyle, MonsterEffectCatalogEntry, MonsterEffectOverride,
+    MonsterIconStyle, MtxCatalogEntry, ObjectIconStyle, ObjectKind, OtherEffectCatalogEntry,
+    PatchId, PatchOptions, PatchParams, ProfileInfo, SAVED_SETTINGS_VERSION, all_patches,
+    all_profiles, default_color_mods, display_stat_text, merge_with_defaults, parse_saved_patches,
+    patch_info, patch_options,
 };
 
 const PREFS_KEY: &str = "tiny-poe2smoother.gui.v1";
+const ZOOM_RANGE: RangeInclusive<f64> = 1.2..=2.8;
 const MTX_PREFIX: &str = "metadata/effects/microtransactions/";
 /// Fits 1280x800 with a taskbar.
 const DEFAULT_INNER_SIZE: [f32; 2] = [980.0, 680.0];
@@ -66,7 +71,7 @@ fn main() -> eframe::Result {
     result
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum MessageKind {
     Info,
     Success,
@@ -88,10 +93,23 @@ struct GuiApp {
     minimap: MinimapStyle,
     monster_icons: MonsterIconStyle,
     object_icons: ObjectIconStyle,
+    show_object_list: bool,
+    objects_search: String,
+    objects_filter_key: Option<String>,
+    objects_filter_rows: Vec<ObjectKind>,
+    atlas: AtlasHighlight,
+    show_atlas_list: bool,
+    atlas_search: String,
+    atlas_catalog: Vec<AtlasRow>,
+    atlas_error: Option<String>,
+    atlas_filter_key: Option<String>,
+    atlas_filter_rows: Vec<usize>,
     active_group: usize,
     settings_search: String,
     editing_folder: bool,
     preset_change: Option<PresetChange>,
+    applied: Option<AppliedSettings>,
+    applying: Option<AppliedSettings>,
     color_mods: Vec<ColorModEntry>,
     show_color_editor: bool,
     color_search: String,
@@ -205,6 +223,14 @@ struct MtxRow {
     hover: Arc<egui::RichText>,
 }
 
+struct AtlasRow {
+    id: String,
+    name: String,
+    also: String,
+    name_lower: String,
+    also_lower: String,
+}
+
 struct PresetChange {
     profile: usize,
     text: String,
@@ -228,6 +254,8 @@ struct GuiPrefs {
     monster_icons: MonsterIconStyle,
     #[serde(default)]
     object_icons: ObjectIconStyle,
+    #[serde(default)]
+    atlas: AtlasHighlight,
     /// Read only, to open the matching group after an upgrade.
     #[serde(default, skip_serializing)]
     active_category: usize,
@@ -241,6 +269,8 @@ struct GuiPrefs {
     monster_effects: Vec<MonsterEffectOverride>,
     #[serde(default)]
     kept_mtx: Vec<String>,
+    #[serde(default)]
+    applied: Option<AppliedSettings>,
 }
 
 enum TaskResult {
@@ -266,10 +296,23 @@ impl Default for GuiApp {
             minimap: MinimapStyle::DEFAULT,
             monster_icons: MonsterIconStyle::DEFAULT,
             object_icons: ObjectIconStyle::DEFAULT,
+            show_object_list: false,
+            objects_search: String::new(),
+            objects_filter_key: None,
+            objects_filter_rows: Vec::new(),
+            atlas: AtlasHighlight::default(),
+            show_atlas_list: false,
+            atlas_search: String::new(),
+            atlas_catalog: Vec::new(),
+            atlas_error: None,
+            atlas_filter_key: None,
+            atlas_filter_rows: Vec::new(),
             active_group: 0,
             settings_search: String::new(),
             editing_folder: false,
             preset_change: None,
+            applied: None,
+            applying: None,
             color_mods: default_color_mods(),
             show_color_editor: false,
             color_search: String::new(),
@@ -462,14 +505,15 @@ impl GuiApp {
             .filter(|entry| entry.level != EffectLevel::Reduced)
             .map(|entry| (entry.monster.to_ascii_lowercase(), entry.level))
             .collect();
-        Self {
+        let mut app = Self {
             game_dir_input: prefs.game_dir_input,
             selected_patches,
             options,
-            zoom: prefs.zoom.clamp(1.2, 2.4),
+            zoom: prefs.zoom.clamp(*ZOOM_RANGE.start(), *ZOOM_RANGE.end()),
             minimap: prefs.minimap.clamped(),
             monster_icons: prefs.monster_icons,
             object_icons: prefs.object_icons,
+            atlas: prefs.atlas,
             active_group: gui::settings::group_index(&prefs.active_group)
                 .unwrap_or_else(|| gui::settings::group_for_old_category(prefs.active_category)),
             color_mods,
@@ -480,8 +524,15 @@ impl GuiApp {
                 .into_iter()
                 .map(|folder| folder.to_ascii_lowercase())
                 .collect(),
+            applied: prefs.applied,
             ..Self::default()
+        };
+        // Versions before 0.12.0 didn't save this. The settings they saved are the best guess
+        // for what the game has, and it lets the first change after an update show.
+        if app.applied.is_none() {
+            app.applied = Some(AppliedSettings::of(&app));
         }
+        app
     }
 
     fn prefs(&self) -> GuiPrefs {
@@ -499,6 +550,7 @@ impl GuiApp {
             minimap: self.minimap,
             monster_icons: self.monster_icons,
             object_icons: self.object_icons,
+            atlas: self.atlas.clone(),
             active_category: 0,
             active_group: gui::settings::GROUPS
                 .get(self.active_group)
@@ -508,6 +560,7 @@ impl GuiApp {
             effect_skills: self.effect_skill_overrides(),
             monster_effects: self.monster_effect_overrides(),
             kept_mtx: self.kept_mtx.iter().cloned().collect(),
+            applied: self.applied.clone(),
         }
     }
 
@@ -607,7 +660,7 @@ impl GuiApp {
 
     fn patch_request(&self) -> Result<PatchRequest, String> {
         if self.selected_patches.is_empty() {
-            return Err("Select at least one patch.".to_string());
+            return Err("Turn on at least one setting first.".to_string());
         }
         let mut patches = all_patches()
             .iter()
@@ -632,6 +685,12 @@ impl GuiApp {
                     .to_string(),
             );
         }
+        if patches.contains(&PatchId::AtlasNodes) && self.atlas.nodes.is_empty() {
+            return Err(
+                "Highlight Atlas nodes is on but no nodes are picked. Open Atlas nodes to pick some."
+                    .to_string(),
+            );
+        }
         if let Some(patch) = patches
             .iter()
             .find(|patch| !self.options.any_enabled(**patch))
@@ -649,6 +708,7 @@ impl GuiApp {
                 minimap: self.minimap,
                 monster_icons: self.monster_icons,
                 object_icons: self.object_icons,
+                atlas: self.atlas.clone(),
                 options: self.options.clone(),
                 color_mods: self.color_mods.clone(),
                 effect_skills: self.effect_skill_overrides(),
@@ -715,7 +775,7 @@ impl GuiApp {
         let game_dir = self.game_dir();
         let loader = self.status_loader;
         self.status = None;
-        self.spawn("Detecting install...", move || {
+        self.spawn("Finding the game…", move || {
             TaskResult::Status(loader(game_dir).map_err(|err| format!("{err:#}")))
         });
     }
@@ -728,16 +788,17 @@ impl GuiApp {
     fn spawn_autodetect(&mut self) {
         let loader = self.status_loader;
         self.status = None;
-        self.spawn("Detecting install...", move || {
+        self.spawn("Finding the game…", move || {
             TaskResult::Status(loader(None).map_err(|err| format!("{err:#}")))
         });
     }
 
     fn spawn_apply(&mut self, request: PatchRequest) {
         self.preset_change = None;
+        self.applying = Some(AppliedSettings::of(self));
         let game_dir = request.game_dir.clone();
         // Refresh even on failure, which can leave a backup to Restore.
-        self.spawn("Applying patches...", move || {
+        self.spawn("Applying your settings…", move || {
             let result = apply_patches(request).map_err(|err| format!("{err:#}"));
             let status = load_status(game_dir).map_err(|err| format!("{err:#}"));
             TaskResult::Apply { result, status }
@@ -746,7 +807,7 @@ impl GuiApp {
 
     fn spawn_restore(&mut self) {
         let game_dir = self.game_dir();
-        self.spawn("Restoring backup...", move || {
+        self.spawn("Restoring the original files…", move || {
             let result = restore_backup(game_dir.clone()).map_err(|err| format!("{err:#}"));
             let status = load_status(game_dir).map_err(|err| format!("{err:#}"));
             TaskResult::Restore { result, status }
@@ -789,7 +850,7 @@ impl GuiApp {
                 Ok(status) => {
                     self.apply_status(status);
                     self.editing_folder = false;
-                    self.set_message("Install detected.", MessageKind::Success);
+                    self.set_message("Game found.", MessageKind::Success);
                 }
                 Err(err) => self.set_message(err, MessageKind::Error),
             },
@@ -798,20 +859,17 @@ impl GuiApp {
                     Ok(status) => self.apply_status(status),
                     Err(_) => self.status = None,
                 }
+                let applying = self.applying.take();
                 match result {
                     Ok(report) => {
-                        let applied = format!(
-                            "Applied {} file(s). Touched {} bundle/index file(s). Backup: {}",
-                            report.changed_files,
-                            report.touched_paths.len(),
-                            display_path(&report.backup_path)
-                        );
+                        self.applied = applying;
+                        const APPLIED: &str = "Applied. You can start the game now.";
                         // The footer shows one cut line, so the note goes first.
                         match report.gears_note {
                             Some(note) => {
-                                self.set_message(format!("{note} {applied}"), MessageKind::Info);
+                                self.set_message(format!("{note} {APPLIED}"), MessageKind::Info);
                             }
-                            None => self.set_message(applied, MessageKind::Success),
+                            None => self.set_message(APPLIED, MessageKind::Success),
                         }
                     }
                     Err(err) => self.set_message(err, MessageKind::Error),
@@ -824,12 +882,13 @@ impl GuiApp {
                 }
                 match result {
                     Ok(report) => {
+                        self.applied = None;
                         let message = if report.backup_removed && report.restored_files == 0 {
-                            "Removed obsolete backup.".to_string()
+                            "Old backup removed."
                         } else if report.restored_files == 0 {
-                            "No backup found.".to_string()
+                            "No backup found."
                         } else {
-                            format!("Restored {} file(s).", report.restored_files)
+                            "Original game files restored."
                         };
                         self.set_message(message, MessageKind::Success);
                     }
@@ -844,6 +903,11 @@ impl GuiApp {
         self.invalidate_catalogs_if_stale();
         self.mtx_catalog = mtx_catalog_rows(&status.mtx_catalog);
         self.mtx_filter_key = None;
+        (self.atlas_catalog, self.atlas_error) = match &status.atlas_nodes {
+            Ok(nodes) => (atlas_catalog_rows(nodes), None),
+            Err(err) => (Vec::new(), Some(err.clone())),
+        };
+        self.atlas_filter_key = None;
         self.status = Some(status);
     }
 
@@ -890,6 +954,85 @@ impl GuiApp {
                 self.kept_mtx.remove(folder);
             }
         }
+    }
+
+    fn refresh_objects_filter(&mut self) {
+        if self.objects_filter_key.as_ref() == Some(&self.objects_search) {
+            return;
+        }
+        let query = gui::search::SearchQuery::parse(&self.objects_search);
+        self.objects_filter_rows = patch_options(PatchId::ObjectIcons)
+            .iter()
+            .filter(|option| {
+                query.matches(
+                    &option.label.to_lowercase(),
+                    &option.description.to_lowercase(),
+                )
+            })
+            .filter_map(|option| ObjectKind::from_key(option.key))
+            .collect();
+        self.objects_filter_key = Some(self.objects_search.clone());
+    }
+
+    fn set_filtered_objects_marked(&mut self, marked: bool) {
+        self.refresh_objects_filter();
+        let setting = gui::settings::setting_for(PatchId::ObjectIcons);
+        for kind in &self.objects_filter_rows {
+            setting.set_option(
+                kind.key(),
+                marked,
+                &mut self.selected_patches,
+                &mut self.options,
+            );
+        }
+    }
+
+    fn marked_object_count(&self) -> usize {
+        patch_options(PatchId::ObjectIcons)
+            .iter()
+            .filter(|option| self.options.enabled(PatchId::ObjectIcons, option.key))
+            .count()
+    }
+
+    fn open_atlas_list(&mut self) {
+        // Picked nodes go first, but only on opening, so a row never moves under the pointer.
+        self.atlas_filter_key = None;
+        self.show_atlas_list = true;
+    }
+
+    fn refresh_atlas_filter(&mut self) {
+        if self.atlas_filter_key.as_ref() == Some(&self.atlas_search) {
+            return;
+        }
+        let query = gui::search::SearchQuery::parse(&self.atlas_search);
+        let (mut rows, others): (Vec<_>, Vec<_>) = (0..self.atlas_catalog.len())
+            .filter(|&index| {
+                let row = &self.atlas_catalog[index];
+                query.matches(&row.name_lower, &row.also_lower)
+            })
+            .partition(|&index| self.atlas.nodes.contains(&self.atlas_catalog[index].id));
+        rows.extend(others);
+        self.atlas_filter_rows = rows;
+        self.atlas_filter_key = Some(self.atlas_search.clone());
+    }
+
+    fn set_filtered_nodes_highlighted(&mut self, highlighted: bool) {
+        self.refresh_atlas_filter();
+        for &index in &self.atlas_filter_rows {
+            let id = &self.atlas_catalog[index].id;
+            if highlighted {
+                self.atlas.nodes.insert(id.clone());
+            } else {
+                self.atlas.nodes.remove(id);
+            }
+        }
+    }
+
+    fn highlighted_node_count(&self) -> usize {
+        self.atlas_catalog
+            .iter()
+            .filter(|row| self.atlas.nodes.contains(&row.id))
+            .count()
     }
 
     fn kept_original_mtx_count(&self) -> usize {
@@ -1819,6 +1962,22 @@ fn other_effect_catalog_rows(entries: Vec<OtherEffectCatalogEntry>) -> Vec<Other
         .collect()
 }
 
+fn atlas_catalog_rows(nodes: &[AtlasNode]) -> Vec<AtlasRow> {
+    nodes
+        .iter()
+        .map(|node| {
+            let also = node.also.join(", ");
+            AtlasRow {
+                name_lower: node.name.to_lowercase(),
+                also_lower: also.to_lowercase(),
+                id: node.id.clone(),
+                name: node.name.clone(),
+                also,
+            }
+        })
+        .collect()
+}
+
 fn mtx_folder_listed(folder: &str, portals: bool) -> bool {
     portals || !folder.starts_with("town_portals/")
 }
@@ -1842,7 +2001,7 @@ fn mtx_catalog_rows(entries: &[MtxCatalogEntry]) -> Vec<MtxRow> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tiny_poe2smoother::patches::{IconColor, IconShape, IconSize, MarkerIcon, patch_options};
+    use tiny_poe2smoother::patches::{IconColor, IconShape, IconSize, MarkerIcon};
 
     fn patched_status(game_dir: PathBuf) -> AppStatus {
         AppStatus {
@@ -1856,6 +2015,7 @@ mod tests {
             patch_state: tiny_poe2smoother::app::PatchState::Patched,
             backup_owner: None,
             mtx_catalog: Vec::new(),
+            atlas_nodes: Ok(Vec::new()),
         }
     }
 
@@ -1916,11 +2076,96 @@ mod tests {
         app.poll_task(&egui::Context::default());
 
         assert!(
-            app.message.starts_with("Gears note. Applied 2 file(s)."),
+            app.message.starts_with("Gears note. Applied."),
             "{}",
             app.message
         );
         assert!(matches!(app.message_kind, MessageKind::Info));
+    }
+
+    #[test]
+    fn applied_settings_follow_apply_and_restore() {
+        let finish = |app: &mut GuiApp, result| {
+            let (tx, rx) = mpsc::channel();
+            tx.send(result).unwrap();
+            app.task = Some(rx);
+            app.poll_task(&egui::Context::default());
+        };
+        let apply = |ok: bool| TaskResult::Apply {
+            result: if ok {
+                Ok(ApplyReport {
+                    game_dir: PathBuf::from("game"),
+                    changed_files: 1,
+                    touched_paths: Vec::new(),
+                    backup_path: PathBuf::from("poe2.bak"),
+                    gears_note: None,
+                })
+            } else {
+                Err("disk full".to_string())
+            },
+            status: Ok(patched_status(PathBuf::from("game"))),
+        };
+        let changed = applied::has_unapplied_changes;
+
+        let mut app = GuiApp {
+            status: Some(patched_status(PathBuf::from("game"))),
+            ..GuiApp::default()
+        };
+        assert!(!changed(&app), "unknown before the first Apply");
+
+        app.applying = Some(AppliedSettings::of(&app));
+        finish(&mut app, apply(true));
+        assert!(!changed(&app));
+        app.selected_patches.insert(PatchId::Shadow);
+        assert!(changed(&app));
+
+        // Saved as text, so the numbers must read back exactly.
+        let mut storage = TestStorage::default();
+        app.minimap.reveal = 0.37;
+        app.atlas.nodes.insert("Test".to_string());
+        app.applied = Some(AppliedSettings::of(&app));
+        eframe::set_value(&mut storage, PREFS_KEY, &app.prefs());
+        let reopened = GuiApp::new(Some(&storage));
+        assert!(!changed(&GuiApp {
+            status: app.status.clone(),
+            ..reopened
+        }));
+        app.selected_patches.remove(&PatchId::Shadow);
+        assert!(changed(&app));
+
+        let reopened = GuiApp::from_prefs(app.prefs());
+        assert!(!changed(&reopened), "no install found yet");
+        let reopened = GuiApp {
+            status: app.status.take(),
+            ..reopened
+        };
+        assert!(changed(&reopened));
+        app.status = reopened.status;
+
+        app.applying = Some(AppliedSettings::of(&app));
+        finish(&mut app, apply(false));
+        assert!(changed(&app), "a failed Apply changes nothing");
+
+        let mut old_version = app.prefs();
+        old_version.applied = None;
+        let mut updated = GuiApp {
+            status: app.status.clone(),
+            ..GuiApp::from_prefs(old_version)
+        };
+        assert!(!changed(&updated));
+        updated.selected_patches.insert(PatchId::Particles);
+        assert!(changed(&updated), "the first change after an update shows");
+
+        let restored = TaskResult::Restore {
+            result: Ok(RestoreReport {
+                game_dir: PathBuf::from("game"),
+                restored_files: 1,
+                backup_removed: true,
+            }),
+            status: Ok(patched_status(PathBuf::from("game"))),
+        };
+        finish(&mut app, restored);
+        assert!(app.applied.is_none());
     }
 
     #[test]
@@ -2086,7 +2331,7 @@ mod tests {
         assert_eq!(app.selected_patches, HashSet::from([PatchId::Atmosphere]));
         assert!(app.options.enabled(PatchId::Atmosphere, "fog"));
         assert!(!app.options.enabled(PatchId::Atmosphere, "rain"));
-        assert_eq!(app.zoom, 2.4);
+        assert_eq!(app.zoom, 2.8);
         assert_eq!(app.color_mods, default_color_mods());
     }
 
@@ -2241,7 +2486,7 @@ mod tests {
         let before_options = app.options.clone();
         app.apply_preset(1);
         let change = app.preset_change.as_ref().unwrap();
-        assert_eq!(change.text, "Balanced turned on 6 settings");
+        assert_eq!(change.text, "Balanced turned on 8 settings");
         app.undo_preset();
         assert!(app.preset_change.is_none());
         assert_eq!(app.selected_patches, before_selected);
@@ -2446,7 +2691,7 @@ mod tests {
     }
 
     #[test]
-    fn prefs_saved_before_supply_chests_load_the_default_supply_marker() {
+    fn prefs_saved_before_a_marker_kind_existed_load_its_default() {
         let mut prefs = GuiPrefs {
             selected_patches: vec!["object-icons".to_string()],
             ..GuiPrefs::default()
@@ -2459,26 +2704,40 @@ mod tests {
         let mut storage = TestStorage::default();
         eframe::set_value(&mut storage, PREFS_KEY, &prefs);
         let saved = storage.values.get_mut(PREFS_KEY).unwrap();
-        let supplies = "supplies:(size:Small,color:Green,shape:Square),";
-        assert!(saved.contains(supplies), "{saved}");
-        *saved = saved.replace(supplies, "");
+        for added in [
+            "supplies:(size:Large,color:Green,shape:Square),",
+            "vaal_beacons:(size:Small,color:Red,shape:Cross),",
+            "boss_rooms:(size:Large,color:Red,shape:UpsideDownHouse),",
+            "landmarks:(size:Small,color:Cyan,shape:UpsideDownHouse),",
+        ] {
+            assert!(saved.contains(added), "{saved}");
+            *saved = saved.replace(added, "");
+        }
 
         let loaded = eframe::get_value::<GuiPrefs>(&storage, PREFS_KEY).unwrap();
         let request = GuiApp::from_prefs(loaded).patch_request().unwrap();
         assert_eq!(
-            request.params.object_icons.supplies,
-            ObjectIconStyle::DEFAULT.supplies
-        );
-        assert_eq!(
             request.params.object_icons.ritual,
             prefs.object_icons.ritual
         );
-        assert!(
-            request
-                .params
-                .options
-                .enabled(PatchId::ObjectIcons, "supplies")
-        );
+        for (kind, on) in [
+            (ObjectKind::Supplies, true),
+            (ObjectKind::VaalBeacons, true),
+            (ObjectKind::BossRooms, true),
+            (ObjectKind::Landmarks, false),
+        ] {
+            assert_eq!(
+                request.params.object_icons.get(kind),
+                ObjectIconStyle::DEFAULT.get(kind)
+            );
+            assert_eq!(
+                request
+                    .params
+                    .options
+                    .enabled(PatchId::ObjectIcons, kind.key()),
+                on
+            );
+        }
     }
 
     #[test]
@@ -2499,6 +2758,45 @@ mod tests {
 
         let prefs = eframe::get_value::<GuiPrefs>(&storage, PREFS_KEY).unwrap();
         assert!(prefs.kept_mtx.is_empty());
+    }
+
+    #[test]
+    fn prefs_round_trip_atlas_nodes_and_load_the_defaults_without_the_field() {
+        let app = GuiApp {
+            selected_patches: HashSet::from([PatchId::AtlasNodes]),
+            atlas: AtlasHighlight {
+                nodes: BTreeSet::from(["Breach".to_string()]),
+                color: IconColor::Yellow,
+            },
+            ..GuiApp::default()
+        };
+        let restored = GuiApp::from_prefs(app.prefs());
+        assert_eq!(restored.atlas, app.atlas);
+        assert_eq!(restored.patch_request().unwrap().params.atlas, app.atlas);
+
+        let mut storage = TestStorage::default();
+        eframe::set_value(&mut storage, PREFS_KEY, &app.prefs());
+        let saved = storage.values.get_mut(PREFS_KEY).unwrap();
+        let field = "atlas:(nodes:[\"Breach\"],color:Yellow),";
+        assert!(saved.contains(field), "{saved}");
+        *saved = saved.replace(field, "");
+        let prefs = eframe::get_value::<GuiPrefs>(&storage, PREFS_KEY).unwrap();
+        assert_eq!(prefs.atlas, AtlasHighlight::default());
+        assert_eq!(prefs.atlas.nodes.len(), 4);
+    }
+
+    #[test]
+    fn patch_request_rejects_atlas_highlight_without_nodes() {
+        let mut app = GuiApp {
+            selected_patches: HashSet::from([PatchId::AtlasNodes]),
+            ..GuiApp::default()
+        };
+        assert!(app.patch_request().is_ok());
+        app.atlas.nodes.clear();
+        let err = app.patch_request().unwrap_err();
+        assert!(err.contains("no nodes are picked"), "{err}");
+        app.selected_patches = HashSet::from([PatchId::Shadow]);
+        assert!(app.patch_request().is_ok());
     }
 
     #[test]
