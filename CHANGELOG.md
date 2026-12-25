@@ -1,25 +1,19 @@
 # Changelog
 
-## Unreleased
+## 0.12.0 - 2026-12-25
 
 ### Changes
-- New in Map and camera: "Highlight Atlas nodes". It fills the nodes you pick with a bright color, so they stand out on the Atlas. Player hideouts, Grand Mirrors, Immured Fury and Overrun by the Abyssal start checked. Open "Atlas nodes" to search the full list and pick the color.
-- The objects you can mark on the minimap now have their own list with a search box. Open "Objects to mark" from the setting or from the sidebar. Your choices and icons stay the same.
-- "Mark objects on the minimap" can now mark Vaal beacons, the ones you energise to open the way to Atziri's Temple. They have their own Vaal beacons option. It starts checked, so if you use object markers, beacons get one the next time you click Apply. The marker goes away once the beacon is energised.
-- "Mark objects on the minimap" can now mark boss rooms, with a large red icon that goes away once the boss dies. In maps it marks the checkpoint at the boss, which used to look like any other checkpoint. That marker stays after the kill. If you turn Boss rooms off, that checkpoint has no marker.
-- "Mark objects on the minimap" can now mark landmarks and secret rooms, until you find them. Landmarks starts unchecked, because it gives secrets away.
-- "Mark objects on the minimap" now shows boss rooms, checkpoints, waypoints, exits, supply chests, some breaches and landmarks from the moment you enter an area, however far away they are. Doors that can be closed, a few secrets and all other objects, like shrines, rituals and Vaal beacons, still show once you get close.
-- Checkpoints, waypoints, exits and supply chests have larger default icons that are easier to see from far away, and checkpoints are now a cyan square. If you already use the app, your icons stay as they are. You can change them under "Objects to mark".
-- "Zoom out farther" now goes up to 2.8×. It used to stop at 2.4×, which is still the default. The farther you zoom out, the more monsters appear on screen as they load, most of all at the sides of an ultrawide monitor.
-- The app now shows "Changes not applied" next to the buttons when you changed something after your last Apply.
-- The Balanced and Performance presets now also mark monsters and objects on the minimap. If you use one of them, your settings stay as they are and the preset shows as Custom. Pick it again to get the icons.
-- "Objects to mark" now has a "Whole map" tag on the objects you can see from far away.
-- Descriptions and messages are shorter and easier to read.
+- New in Map and camera: "Highlight Atlas nodes" fills the nodes you pick with a bright color, so they stand out on the Atlas.
+- Boss rooms, checkpoints, waypoints, exits and supply chests now show on the minimap as soon as you enter an area, however far away they are. Shrines, rituals and most other objects still show once you get close.
+- You can now also mark boss rooms, Vaal beacons, landmarks and secret rooms. Landmarks starts unchecked, because it gives secrets away.
+- "Objects to mark" is now its own list with a search box. Your choices and icons stay the same.
+- "Zoom out farther" now goes up to 2.8×. The default is still 2.4×.
+- The Balanced and Performance presets now include monster and object markers. If you use one of them, pick it again to get the markers.
+- The app now shows "Changes not applied" when you changed something after your last Apply.
 
 ### Fixes
-- "Remove fog and weather" no longer adds thick grey fog in some areas and hideouts. This happened with Screen fog checked and Ground particles unchecked, as in the Clarity preset. Click Apply again to get rid of it.
-- Mod colors: mods that are already colored in your game now show their normal text. Before, the list showed color codes instead of part of the sentence.
-- List windows no longer shift when you first open them, and settings line up with their buttons.
+- The Clarity preset no longer adds thick grey fog in some areas and hideouts. Click Apply again to get rid of it.
+- Mod colors: the list no longer shows color codes in place of some mod text.
 
 ## 0.11.0 - 2026-12-18
 
