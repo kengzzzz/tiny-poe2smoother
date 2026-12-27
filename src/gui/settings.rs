@@ -109,9 +109,13 @@ pub const GROUPS: &[Group] = &[
             ),
             whole(
                 PatchId::ObjectIcons,
-                "minimap object icons markers checkpoints waypoints exits essences strongboxes shrines breaches abyss expedition delirium ritual supplies supply chests conquerors quest",
+                "minimap object icons markers checkpoints waypoints exits essences strongboxes shrines breaches abyss expedition delirium ritual supplies supply chests conquerors vaal beacons temple atziri incursion boss rooms arenas landmarks secret rooms quest",
             ),
             whole(PatchId::AtlasFog, "atlas fog of war"),
+            whole(
+                PatchId::AtlasNodes,
+                "atlas nodes maps color player hideouts grand mirror immured fury abyssal towers citadels",
+            ),
         ],
     },
     Group {
@@ -548,15 +552,15 @@ mod tests {
     }
 
     #[test]
-    fn clarity_to_balanced_turns_on_six_settings() {
+    fn clarity_to_balanced_turns_on_eight_settings() {
         let clarity = &all_profiles()[0];
         let balanced = &all_profiles()[1];
         let before: HashSet<_> = clarity.patches.iter().copied().collect();
         let after: HashSet<_> = balanced.patches.iter().copied().collect();
         let changes = diff((&before, &clarity.options()), (&after, &balanced.options()));
-        assert_eq!(changes.turned_on, 6);
+        assert_eq!(changes.turned_on, 8);
         assert_eq!(changes.turned_off, 0);
-        assert_eq!(changes.rows_on.len(), 3);
+        assert_eq!(changes.rows_on.len(), 5);
         assert!(
             changes
                 .options_on
@@ -580,6 +584,9 @@ mod tests {
         assert_eq!(hits("black screen"), ["Hide the world"]);
         assert_eq!(hits("corpse"), ["Remove corpses"]);
         assert!(hits("supply").contains(&"Mark objects on the minimap"));
+        assert!(hits("vaal temple").contains(&"Mark objects on the minimap"));
+        assert!(hits("boss room").contains(&"Mark objects on the minimap"));
+        assert!(hits("secret room").contains(&"Mark objects on the minimap"));
         assert!(hits("nothing like this").is_empty());
     }
 }

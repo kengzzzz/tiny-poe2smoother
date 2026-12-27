@@ -346,8 +346,18 @@ fn first_quoted(line: &str) -> Option<&str> {
     Some(&line[open + 1..open + 1 + len])
 }
 
+/// The text inside the color `annotate_variant_line` adds. The mod list is read from the live
+/// files, so after an Apply the colored mods still carry it.
+fn without_color(raw: &str) -> &str {
+    raw.strip_prefix("<rgb(")
+        .and_then(|rest| rest.split_once(")>{{"))
+        .and_then(|(_, text)| text.strip_suffix("}}"))
+        .unwrap_or(raw)
+}
+
 /// Collapses `.csd` markup to what the game shows, so search matches in-game wording.
 pub fn display_stat_text(raw: &str) -> String {
+    let raw = without_color(raw);
     let mut out = String::with_capacity(raw.len());
     let mut rest = raw;
     while let Some(pos) = rest.find(['[', '{', '\\']) {
@@ -551,5 +561,20 @@ description\r\n\
             "broken [markup and {value"
         );
         assert_eq!(display_stat_text("plain text"), "plain text");
+    }
+
+    #[test]
+    fn display_stat_text_hides_the_color_an_apply_added() {
+        for text in [
+            "{0}% increased [Monster] Damage",
+            "Monsters deal extreme Damage",
+            "Players gain {0}",
+        ] {
+            let line = format!("\t\t# \"{text}\"");
+            let colored = annotate_variant_line(&line, [209, 46, 46]).unwrap();
+            let colored = first_quoted(&colored).unwrap();
+            assert!(colored.starts_with("<rgb("), "{colored}");
+            assert_eq!(display_stat_text(colored), display_stat_text(text));
+        }
     }
 }

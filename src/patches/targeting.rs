@@ -1,6 +1,8 @@
+use super::atlas_nodes::ATLAS_NODE_TARGETS;
 use super::catalog::PatchId;
 use super::client_strings::CLIENT_STRINGS_PATH;
 use super::effect_skills::{EffectLevel, EffectsFilter};
+use super::far_markers::is_room;
 
 pub(super) static PARTICLE_PROTECTED_PREFIXES: &[&str] = &[
     "metadata/particles/monster_effects/league_legion/rewardsystem",
@@ -79,6 +81,7 @@ pub(super) fn exact_patch_targets(patch: PatchId) -> &'static [&'static str] {
             "shaders/include/lighting.hlsl",
             "shaders/include/projection.hlsl",
         ],
+        PatchId::AtlasNodes => &ATLAS_NODE_TARGETS,
         PatchId::LoadingScreen => &[
             "metadata/ui/loadingstate/arealoadingscreen.ui",
             LOADING_SCREEN_GEARS[0],
@@ -115,6 +118,7 @@ pub(super) fn patch_targets_path(patch: PatchId, path: &str) -> bool {
         | PatchId::CompactModLines
         | PatchId::MonsterHpBar
         | PatchId::BlackScreen
+        | PatchId::AtlasNodes
         | PatchId::LoadingScreen => exact_patch_targets(patch)
             .iter()
             .any(|target| eq_path_ci(path, target)),
@@ -147,7 +151,8 @@ pub(super) fn patch_targets_path(patch: PatchId, path: &str) -> bool {
             starts_with_path_ci(path, "metadata/effects/microtransactions")
                 && is_metadata_effect_ext(path)
         }
-        PatchId::MonsterIcons | PatchId::Corpses | PatchId::ObjectIcons => is_template(path),
+        PatchId::MonsterIcons | PatchId::Corpses => is_template(path),
+        PatchId::ObjectIcons => is_template(path) || is_room(path),
     }
 }
 
@@ -206,10 +211,12 @@ pub(super) fn patch_applies_path(patch: PatchId, path: &str) -> bool {
                 && is_metadata_effect_ext(path)
         }
         PatchId::MonsterHpBar => eq_path_ci(path, "metadata/monsters/monster.ot"),
-        PatchId::MonsterIcons | PatchId::Corpses | PatchId::ObjectIcons => is_template(path),
+        PatchId::MonsterIcons | PatchId::Corpses => is_template(path),
+        PatchId::ObjectIcons => is_template(path) || is_room(path),
         PatchId::PostProcess
         | PatchId::CompactModLines
         | PatchId::BlackScreen
+        | PatchId::AtlasNodes
         | PatchId::LoadingScreen => exact_patch_targets(patch)
             .iter()
             .any(|target| eq_path_ci(path, target)),
@@ -264,7 +271,7 @@ pub(super) fn is_startup_scene_protected(path: &str) -> bool {
             .any(|prefix| normalized.starts_with(prefix))
 }
 
-fn eq_path_ci(path: &str, pattern: &str) -> bool {
+pub(super) fn eq_path_ci(path: &str, pattern: &str) -> bool {
     path.len() == pattern.len()
         && path
             .bytes()

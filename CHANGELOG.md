@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.12.0 - 2026-12-25
+
+### Changes
+- New in Map and camera: "Highlight Atlas nodes" fills the nodes you pick with a bright color, so they stand out on the Atlas.
+- Boss rooms, checkpoints, waypoints, exits and supply chests now show on the minimap as soon as you enter an area, however far away they are. Shrines, rituals and most other objects still show once you get close.
+- You can now also mark boss rooms, Vaal beacons, landmarks and secret rooms. Landmarks starts unchecked, because it gives secrets away.
+- "Objects to mark" is now its own list with a search box. Your choices and icons stay the same.
+- "Zoom out farther" now goes up to 2.8×. The default is still 2.4×.
+- The Balanced and Performance presets now include monster and object markers. If you use one of them, pick it again to get the markers.
+- The app now shows "Changes not applied" when you changed something after your last Apply.
+
+### Fixes
+- The Clarity preset no longer adds thick grey fog in some areas and hideouts. Click Apply again to get rid of it.
+- Mod colors: the list no longer shows color codes in place of some mod text.
+
 ## 0.11.0 - 2026-12-18
 
 ### Changes
