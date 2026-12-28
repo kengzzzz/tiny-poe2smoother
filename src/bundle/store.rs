@@ -981,7 +981,11 @@ impl BundleStore {
         })
     }
 
-    pub(super) fn apply_ggpk_patch(&mut self, plan: &GgpkPatchPlan) -> Result<()> {
+    pub(super) fn apply_ggpk_patch(
+        &mut self,
+        plan: &GgpkPatchPlan,
+        before_switch: impl FnOnce(&Self) -> Result<()>,
+    ) -> Result<()> {
         let mut file = fs::OpenOptions::new()
             .read(true)
             .write(true)
@@ -1013,8 +1017,12 @@ impl BundleStore {
         if let Some(hook) = BEFORE_RECHECK.take() {
             hook(&self.game_dir);
         }
-        // A writer may have changed these or appended in our range, so the trim decides any cut.
-        if !plan_holds(&mut file, plan) {
+        // Our records stay on a refusal. A writer may share our range, so the trim decides any cut.
+        before_switch(self)?;
+        let same_len = file
+            .metadata()
+            .is_ok_and(|meta| meta.len() == plan.backup.appended_end);
+        if !same_len || !plan_holds(&mut file, plan) {
             self.ggpk = None;
             bail!(
                 "{} changed while patching. Verify game files and retry",
@@ -2134,7 +2142,7 @@ pub(crate) mod tests {
                 bundle_hash: hash_fnv1a(b"new-bundle"),
             })
         );
-        store.apply_ggpk_patch(&plan).unwrap();
+        store.apply_ggpk_patch(&plan, |_| Ok(())).unwrap();
         // Windows can't truncate a mapped file.
         drop(store);
 
@@ -2404,7 +2412,7 @@ pub(crate) mod tests {
             let plan = store
                 .prepare_ggpk_patch("Folders/TinyPoe2Smoother_0", bundle, index)
                 .unwrap();
-            store.apply_ggpk_patch(&plan).unwrap();
+            store.apply_ggpk_patch(&plan, |_| Ok(())).unwrap();
         }
 
         let store = BundleStore::new(&game);
@@ -2541,7 +2549,7 @@ pub(crate) mod tests {
             overwrite(&content, offset, bytes);
             let changed = fs::read(&content).unwrap();
 
-            let err = store.apply_ggpk_patch(&plan).unwrap_err();
+            let err = store.apply_ggpk_patch(&plan, |_| Ok(())).unwrap_err();
 
             assert!(
                 err.to_string().contains("changed while preparing patch"),
@@ -2986,7 +2994,9 @@ pub(crate) mod tests {
         let content = game.join("Content.ggpk");
         let (original, plan, offsets) = killed_apply(&game);
         let meta = plan.backup;
-        BundleStore::new(&game).apply_ggpk_patch(&plan).unwrap();
+        BundleStore::new(&game)
+            .apply_ggpk_patch(&plan, |_| Ok(()))
+            .unwrap();
         let ours = ggpk_find_pdir(BundleStore::new(&game).ggpk().unwrap(), "Bundles2/Folders")
             .unwrap()
             .unwrap();
@@ -3124,7 +3134,7 @@ pub(crate) mod tests {
     pub(crate) fn patch_test_ggpk(game: &Path, bundle_name: &str, index: &[u8]) -> GgpkBackupMeta {
         let mut store = BundleStore::new(game);
         let plan = plan_patch(&mut store, bundle_name, index);
-        store.apply_ggpk_patch(&plan).unwrap();
+        store.apply_ggpk_patch(&plan, |_| Ok(())).unwrap();
         plan.backup
     }
 

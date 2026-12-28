@@ -26,7 +26,7 @@ paru -S tiny-poe2smoother-bin
 <details>
 <summary>macOS on Apple Silicon (experimental)</summary>
 
-For the native standalone client, follow the [macOS build and installation guide](macos/README.md). The build script creates `build/Tiny PoE2 Smoother.app`. If detection fails, choose **Change** and select `~/Library/Application Support/Path of Exile 2`, the folder containing `Content.ggpk`.
+There is no download for macOS. For the native standalone client, build the app from the source code of a release with the [macOS build and installation guide](macos/README.md). The build script creates `build/Tiny PoE2 Smoother.app`. If detection fails, choose **Change** and select `~/Library/Application Support/Path of Exile 2`, the folder containing `Content.ggpk`.
 
 </details>
 

@@ -92,8 +92,17 @@ pub fn detect_install_layout(path: &Path) -> Result<InstallLayout> {
     ))
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Makes the next running game check see a game.
+    pub(crate) static GAME_STARTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 pub fn ensure_game_not_running(game_dir: &Path) -> Result<()> {
-    if is_game_running(Some(game_dir)) {
+    let running = is_game_running(Some(game_dir));
+    #[cfg(test)]
+    let running = GAME_STARTED.take() || running;
+    if running {
         bail!(
             "Path of Exile 2 appears to be running.\n\
              Close the game (and Steam if needed) before apply/restore"

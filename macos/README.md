@@ -4,9 +4,13 @@ The native standalone Path of Exile 2 client from the official DMG is the tested
 
 ## Build and install
 
-Install Xcode Command Line Tools, Git and rustup. From the repository root, run
+Build from a release, not from `main`. A published release never changes, but `main` can hold unfinished work. Versions up to 0.12.0 do not support macOS.
+
+Install Xcode Command Line Tools, Git and rustup. Replace `vX.Y.Z` with the newest version on the [releases page](https://github.com/kengzzzz/tiny-poe2smoother/releases), then run
 
 ```sh
+git clone --depth 1 --branch vX.Y.Z https://github.com/kengzzzz/tiny-poe2smoother.git
+cd tiny-poe2smoother
 rustup toolchain install 1.99.1 --profile minimal --component clippy,rustfmt
 ./macos/build_app.sh
 ```
@@ -25,7 +29,7 @@ Try **Restore** first. If the native standalone installation still needs repair,
 
 After building, run `./target/release/macos-check` with the game and launcher closed. Supply the game data directory as the first argument for a custom installation. If you set `CARGO_TARGET_DIR`, use that directory instead of `target`. This check reads and parses the index without applying a patch.
 
-The standalone client was tested manually on Apple Silicon. Launch and Apply were confirmed on game version 1.0.1. Restore was verified on an earlier version. Intel Mac GUI, Steam and Wine remain unverified.
+The standalone client was tested manually on Apple Silicon. Launch, Apply and Restore were confirmed on game version 1.0.1, and Restore gave back the original file byte for byte. Intel Mac GUI, Steam and Wine remain unverified.
 
 ### Codec checks
 

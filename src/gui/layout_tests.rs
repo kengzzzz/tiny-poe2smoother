@@ -18,7 +18,7 @@ use super::settings::{GROUPS, group_index};
 use super::theme;
 use crate::applied::AppliedSettings;
 use crate::{
-    DEFAULT_INNER_SIZE, GuiApp, MIN_INNER_SIZE, MessageKind, atlas_catalog_rows,
+    DEFAULT_INNER_SIZE, GuiApp, MIN_INNER_SIZE, MessageKind, TaskResult, atlas_catalog_rows,
     effect_skill_catalog_rows, mtx_catalog_rows,
 };
 
@@ -265,6 +265,11 @@ fn nothing_runs_past_the_right_edge_at_min_size() {
     cases.push((
         "damaged patch".to_string(),
         in_state(PatchState::PatchDamaged),
+    ));
+
+    cases.push((
+        "missing install".to_string(),
+        missing_install(&long_folder(), Confirm::None),
     ));
 
     cases.push(("object list".to_string(), object_icons_open()));
@@ -562,6 +567,166 @@ fn another_tool_blocks_apply_and_restore() {
         footer.get_by_label("Restore").hover();
         footer.run_steps(40);
         footer.get_by_label(hint);
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Confirm {
+    None,
+    Apply,
+    Restore,
+}
+
+const BACKUP_LOSS: &str = "This deletes the backup for the folder below, so the game there can only be repaired, not restored. If the folder is on a drive, cancel and connect the drive first.";
+const VERBATIM_FOLDER: &str = r"\\?\E:\Games\Path of Exile 2";
+const SHOWN_FOLDER: &str = r"E:\Games\Path of Exile 2";
+
+fn long_folder() -> String {
+    format!("/run/media/player/{}/Path of Exile 2", "Games".repeat(200))
+}
+
+/// The fake work never touches a real backup. Its error says which folder it may forget.
+fn confirming(mut app: GuiApp, confirm: Confirm) -> GuiApp {
+    app.confirm_apply = confirm == Confirm::Apply;
+    app.confirm_restore = confirm == Confirm::Restore;
+    app.applier = |request| anyhow::bail!("{:?}", request.forget_backup_of);
+    app.restorer = |_, forget_backup_of| anyhow::bail!("{forget_backup_of:?}");
+    app
+}
+
+fn missing_install(folder: &str, confirm: Confirm) -> GuiApp {
+    let mut app = in_state(PatchState::MissingInstallBackup);
+    app.status.as_mut().unwrap().backup_owner = Some(PathBuf::from(folder));
+    app.selected_patches = all_patches().iter().map(|patch| patch.id).collect();
+    confirming(app, confirm)
+}
+
+fn sent_consent(page: &mut Harness<'_, GuiApp>) -> String {
+    let result = page
+        .state_mut()
+        .task
+        .take()
+        .expect("the click should start the work")
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .unwrap();
+    match result {
+        TaskResult::Apply { result, .. } => result.map(drop),
+        TaskResult::Restore { result, .. } => result.map(drop),
+        TaskResult::Status(_) => unreachable!(),
+    }
+    .unwrap_err()
+}
+
+#[test]
+fn a_missing_install_is_named_and_keeps_apply_and_restore() {
+    for size in [MIN, DEFAULT] {
+        let page = harness(missing_install(VERBATIM_FOLDER, Confirm::None), size);
+        page.get_by_label("Other install missing");
+        let notice = format!(
+            "The backup belongs to {SHOWN_FOLDER}, which is missing right now. If it is on a drive, connect the drive."
+        );
+        page.get(by().label(&notice).role(Role::Label));
+        for button in ["Apply", "Restore"] {
+            assert!(!page.get_by_label(button).accesskit_node().is_disabled());
+        }
+    }
+}
+
+#[test]
+fn confirming_sends_the_missing_folder_the_dialog_shows() {
+    for (open, confirm) in [
+        ("Apply", "Delete backup and apply"),
+        ("Restore", "Delete backup"),
+    ] {
+        let mut page = harness(missing_install(VERBATIM_FOLDER, Confirm::None), DEFAULT);
+        page.get_by_label(open).click();
+        page.run_steps(4);
+        page.get_by_label(BACKUP_LOSS);
+        page.get_by_label(SHOWN_FOLDER);
+        for untrue in [
+            "This undoes every change the app made to the game.",
+            "Restore original files?",
+            "The game files are backed up first.",
+        ] {
+            assert!(page.query_by_label(untrue).is_none(), "{open}: {untrue}");
+        }
+
+        page.get_by_label(confirm).click();
+        page.run_steps(1);
+        assert_eq!(
+            sent_consent(&mut page),
+            format!("{:?}", Some(VERBATIM_FOLDER))
+        );
+    }
+}
+
+#[test]
+fn cancel_keeps_the_backup_of_a_missing_install() {
+    for confirm in [Confirm::Apply, Confirm::Restore] {
+        let mut page = harness(missing_install(VERBATIM_FOLDER, confirm), DEFAULT);
+        page.get_by_label(BACKUP_LOSS);
+        page.get_by_label("Cancel").click();
+        page.run_steps(4);
+        assert!(page.query_by_label(BACKUP_LOSS).is_none());
+        let app = page.state();
+        assert!(!app.confirm_apply && !app.confirm_restore && app.task.is_none());
+        let status = app.status.as_ref().unwrap();
+        assert_eq!(status.patch_state, PatchState::MissingInstallBackup);
+        assert_eq!(status.backup_owner, Some(PathBuf::from(VERBATIM_FOLDER)));
+    }
+}
+
+#[test]
+fn other_states_ask_as_before_and_send_no_folder() {
+    for state in [
+        PatchState::Patched,
+        PatchState::PatchDamaged,
+        PatchState::StaleBackup,
+    ] {
+        for (confirm, button) in [(Confirm::Apply, "Apply"), (Confirm::Restore, "Restore")] {
+            let mut page = harness(confirming(in_state(state), confirm), DEFAULT);
+            assert!(page.query_by_label(BACKUP_LOSS).is_none());
+            if confirm == Confirm::Restore {
+                page.get_by_label("Restore original files?");
+                page.get_by_label("This undoes every change the app made to the game.");
+            }
+            page.get_all_by_label(button).last().unwrap().click();
+            page.run_steps(1);
+            assert_eq!(sent_consent(&mut page), "None", "{state:?} {button}");
+        }
+    }
+}
+
+#[test]
+fn a_long_missing_folder_keeps_the_dialog_inside_the_smallest_window() {
+    let window = egui::Rect::from_min_size(egui::Pos2::ZERO, MIN.into());
+    let folder = long_folder();
+    for (confirm, heading, button) in [
+        (
+            Confirm::Apply,
+            "Apply 22 settings?",
+            "Delete backup and apply",
+        ),
+        (Confirm::Restore, "Delete the backup?", "Delete backup"),
+    ] {
+        let mut page = harness(missing_install(&folder, confirm), MIN);
+        let path = by().label(&folder).role(Role::Label);
+        let shown = page.get(path).rect();
+        assert!(shown.width() <= 400.5, "{shown:?}");
+        for rect in [
+            rect(&page, heading),
+            rect(&page, BACKUP_LOSS),
+            shown,
+            rect(&page, button),
+            rect(&page, "Cancel"),
+        ] {
+            assert!(window.shrink(20.0).contains_rect(rect), "{rect:?}");
+        }
+        assert!(shown.bottom() < rect(&page, button).top());
+
+        page.get(by().label(&folder).role(Role::Label)).hover();
+        page.run_steps(40);
+        assert_eq!(page.get_all_by_label(&folder).count(), 2);
     }
 }
 

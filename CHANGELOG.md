@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Changes
+- You can now build the app for macOS on Apple Silicon from a release's source code. This is experimental, and there is no download. The README has the steps.
+
+### Fixes
+- On Steam, Restore now refuses a backup it can't read and shows how to repair the game files.
+- Apply and Restore now stop if the game starts or updates while they are working.
+- The app now asks before it deletes the backup of a game folder it can't find, such as one on an unplugged drive.
+
 ## 0.12.0 - 2026-12-25
 
 ### Changes

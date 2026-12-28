@@ -1,4 +1,5 @@
 use std::borrow::Cow;
+use std::path::Path;
 
 use eframe::egui;
 use tiny_poe2smoother::app::{AppStatus, PatchState, repair_steps};
@@ -192,6 +193,17 @@ fn install_warning(status: &AppStatus) -> Option<(Cow<'static, str>, egui::Color
         PatchState::OtherInstallBackup => Some((
             format!(
                 "The backup belongs to {}. Restore that install first.",
+                status
+                    .backup_owner
+                    .as_deref()
+                    .map_or_else(|| "another install".to_string(), display_path)
+            )
+            .into(),
+            palette::WARNING,
+        )),
+        PatchState::MissingInstallBackup => Some((
+            format!(
+                "The backup belongs to {}, which is missing right now. If it is on a drive, connect the drive.",
                 status
                     .backup_owner
                     .as_deref()
@@ -980,14 +992,23 @@ fn draw_modals(app: &mut GuiApp, ctx: &egui::Context) {
             draw_apply_summary(app, ui);
             ui.add_space(14.0);
             widgets::button_row(ui, |ui| {
-                if ui.add(widgets::primary_button("Apply")).clicked() {
+                let button = if missing_install(app).is_some() {
+                    widgets::danger_button("Delete backup and apply")
+                } else {
+                    widgets::primary_button("Apply")
+                };
+                if ui.add(button).clicked() {
                     app.confirm_apply = false;
                     if is_game_running(app.status.as_ref().map(|status| status.game_dir.as_path()))
                     {
                         app.show_game_running_dialog = true;
                     } else {
                         match app.patch_request() {
-                            Ok(request) => app.spawn_apply(request),
+                            Ok(mut request) => {
+                                request.forget_backup_of =
+                                    missing_install(app).map(Path::to_path_buf);
+                                app.spawn_apply(request);
+                            }
                             Err(err) => app.set_message(err, MessageKind::Error),
                         }
                     }
@@ -1008,30 +1029,38 @@ fn draw_modals(app: &mut GuiApp, ctx: &egui::Context) {
             .as_ref()
             .map(|status| display_path(&status.backup_path));
         let close = confirm_modal(ctx, "confirm_restore", |ui| {
-            ui.label(theme::heading_text("Restore original files?"));
-            ui.add_space(6.0);
-            ui.label(
-                egui::RichText::new("This undoes every change the app made to the game.")
-                    .color(palette::TEXT_MUTED),
-            );
-            if let Some(backup) = &backup {
-                ui.add_space(4.0);
+            let button = if let Some(folder) = missing_install(app) {
+                ui.label(theme::heading_text("Delete the backup?"));
+                ui.add_space(6.0);
+                draw_backup_loss(ui, folder);
+                "Delete backup"
+            } else {
+                ui.label(theme::heading_text("Restore original files?"));
+                ui.add_space(6.0);
                 ui.label(
-                    egui::RichText::new(backup)
-                        .size(11.5)
-                        .monospace()
-                        .color(palette::TEXT_FAINT),
+                    egui::RichText::new("This undoes every change the app made to the game.")
+                        .color(palette::TEXT_MUTED),
                 );
-            }
+                if let Some(backup) = &backup {
+                    ui.add_space(4.0);
+                    ui.label(
+                        egui::RichText::new(backup)
+                            .size(11.5)
+                            .monospace()
+                            .color(palette::TEXT_FAINT),
+                    );
+                }
+                "Restore"
+            };
             ui.add_space(12.0);
             widgets::button_row(ui, |ui| {
-                if ui.add(widgets::danger_button("Restore")).clicked() {
+                if ui.add(widgets::danger_button(button)).clicked() {
                     app.confirm_restore = false;
                     if is_game_running(app.status.as_ref().map(|status| status.game_dir.as_path()))
                     {
                         app.show_game_running_dialog = true;
                     } else {
-                        app.spawn_restore();
+                        app.spawn_restore(missing_install(app).map(Path::to_path_buf));
                     }
                 }
                 if ui.add(widgets::secondary_button("Cancel")).clicked() {
@@ -1090,6 +1119,32 @@ fn draw_modals(app: &mut GuiApp, ctx: &egui::Context) {
     }
 }
 
+/// The folder whose backup Apply and Restore would delete.
+fn missing_install(app: &GuiApp) -> Option<&Path> {
+    app.status
+        .as_ref()
+        .filter(|status| status.patch_state == PatchState::MissingInstallBackup)
+        .and_then(|status| status.backup_owner.as_deref())
+}
+
+fn draw_backup_loss(ui: &mut egui::Ui, folder: &Path) {
+    ui.label(
+        egui::RichText::new(
+            "This deletes the backup for the folder below, so the game there can only be repaired, not restored. If the folder is on a drive, cancel and connect the drive first.",
+        )
+        .color(palette::WARNING),
+    );
+    ui.add_space(4.0);
+    let mut job = egui::text::LayoutJob::simple(
+        display_path(folder),
+        egui::FontId::monospace(11.5),
+        palette::TEXT_MUTED,
+        f32::INFINITY,
+    );
+    job.wrap.max_rows = 3;
+    ui.label(job);
+}
+
 fn draw_apply_summary(app: &GuiApp, ui: &mut egui::Ui) {
     let (selected, options) = (&app.selected_patches, &app.options);
     let counts: [usize; GROUPS.len()] =
@@ -1107,7 +1162,11 @@ fn draw_apply_summary(app: &GuiApp, ui: &mut egui::Ui) {
     } else {
         "The game files are backed up first."
     };
-    ui.label(egui::RichText::new(note).color(palette::TEXT_MUTED));
+    if let Some(folder) = missing_install(app) {
+        draw_backup_loss(ui, folder);
+    } else {
+        ui.label(egui::RichText::new(note).color(palette::TEXT_MUTED));
+    }
     ui.add_space(12.0);
     egui::Frame::new()
         .fill(widgets::tinted(palette::BG_ELEVATED, 140))
@@ -1172,6 +1231,7 @@ fn patch_state_pill(state: PatchState) -> (&'static str, egui::Color32) {
         PatchState::StaleBackup => ("Old backup", palette::WARNING),
         PatchState::PatchedMissingBackup => ("Backup missing", palette::ERROR),
         PatchState::OtherInstallBackup => ("Other install", palette::WARNING),
+        PatchState::MissingInstallBackup => ("Other install missing", palette::WARNING),
         PatchState::ForeignEdit => ("Other tool", palette::WARNING),
     }
 }

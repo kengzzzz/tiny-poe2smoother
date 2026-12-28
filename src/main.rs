@@ -154,6 +154,8 @@ struct GuiApp {
     show_unnamed_monsters: bool,
     status: Option<AppStatus>,
     status_loader: fn(Option<PathBuf>) -> anyhow::Result<AppStatus>,
+    applier: fn(PatchRequest) -> anyhow::Result<ApplyReport>,
+    restorer: fn(Option<PathBuf>, Option<&Path>) -> anyhow::Result<RestoreReport>,
     message: String,
     message_kind: MessageKind,
     task: Option<Receiver<TaskResult>>,
@@ -357,6 +359,8 @@ impl Default for GuiApp {
             show_unnamed_monsters: false,
             status: None,
             status_loader: load_status,
+            applier: apply_patches,
+            restorer: restore_backup,
             message: "Ready.".to_string(),
             message_kind: MessageKind::Info,
             task: None,
@@ -715,6 +719,7 @@ impl GuiApp {
                 monster_effects: self.monster_effect_overrides(),
                 kept_mtx: self.requested_kept_mtx(),
             },
+            forget_backup_of: None,
         })
     }
 
@@ -797,18 +802,21 @@ impl GuiApp {
         self.preset_change = None;
         self.applying = Some(AppliedSettings::of(self));
         let game_dir = request.game_dir.clone();
+        let applier = self.applier;
         // Refresh even on failure, which can leave a backup to Restore.
         self.spawn("Applying your settings…", move || {
-            let result = apply_patches(request).map_err(|err| format!("{err:#}"));
+            let result = applier(request).map_err(|err| format!("{err:#}"));
             let status = load_status(game_dir).map_err(|err| format!("{err:#}"));
             TaskResult::Apply { result, status }
         });
     }
 
-    fn spawn_restore(&mut self) {
+    fn spawn_restore(&mut self, forget_backup_of: Option<PathBuf>) {
         let game_dir = self.game_dir();
+        let restorer = self.restorer;
         self.spawn("Restoring the original files…", move || {
-            let result = restore_backup(game_dir.clone()).map_err(|err| format!("{err:#}"));
+            let result = restorer(game_dir.clone(), forget_backup_of.as_deref())
+                .map_err(|err| format!("{err:#}"));
             let status = load_status(game_dir).map_err(|err| format!("{err:#}"));
             TaskResult::Restore { result, status }
         });

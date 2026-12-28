@@ -19,6 +19,7 @@ pub fn apply_bundle_replacements(
     index: &mut BundleIndex,
     replacements: &HashMap<String, Vec<(BundleFile, Vec<u8>)>>,
     backup: Option<&BackupStore>,
+    before_switch: impl FnOnce(&BundleStore) -> Result<()>,
 ) -> Result<BundleWriteReport> {
     crate::timing!("apply_replacements_total");
     let mut touched = Vec::new();
@@ -61,7 +62,7 @@ pub fn apply_bundle_replacements(
             .inspect_err(|_| {
                 let _ = backup.remove();
             })?;
-        if let Err(err) = store.apply_ggpk_patch(&plan) {
+        if let Err(err) = store.apply_ggpk_patch(&plan, before_switch) {
             if store.ggpk_untouched(plan.backup) {
                 let _ = backup.remove();
             }
@@ -100,10 +101,14 @@ pub fn apply_bundle_replacements(
         return Err(err);
     }
 
-    if let Err(e) = atomic_write(&store.index_path, &index_bytes) {
+    let switched = before_switch(store).and_then(|()| {
+        atomic_write(&store.index_path, &index_bytes)
+            .context("failed to replace index. Generated bundle has been cleaned up")
+    });
+    if let Err(err) = switched {
         let _ = fs::remove_file(&custom_path);
         drop_backup();
-        return Err(e.context("failed to replace index. Generated bundle has been cleaned up"));
+        return Err(err);
     }
     touched.push(custom_path);
     touched.push(store.index_path.clone());
