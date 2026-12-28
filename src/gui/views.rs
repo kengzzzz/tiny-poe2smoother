@@ -173,31 +173,20 @@ fn draw_install_row(app: &mut GuiApp, ui: &mut egui::Ui) {
 fn install_warning(status: &AppStatus) -> Option<(Cow<'static, str>, egui::Color32)> {
     match status.patch_state {
         PatchState::Clean | PatchState::Patched => None,
-        PatchState::PatchDamaged => Some((
-            "Part of the patch is missing. Click Restore. If Restore fails, run PackCheck.exe \
-             in the game folder. Then start the launcher and let it finish. \
-             Close the launcher and the game, then reopen this app."
-                .into(),
-            palette::WARNING,
-        )),
+        PatchState::PatchDamaged => {
+            let steps = repair_steps(status.install_layout);
+            Some((
+                format!("Part of the patch is missing. Click Restore. If that fails, follow these steps. {steps}").into(),
+                palette::WARNING,
+            ))
+        }
         PatchState::StaleBackup => Some((
             "Not patched, but an old backup is left over. Apply replaces it and Restore removes it."
                 .into(),
             palette::WARNING,
         )),
         PatchState::PatchedMissingBackup => Some((
-            match status.install_layout {
-                InstallLayout::LooseBundles => {
-                    "Patched, but the backup is missing. Verify the game files in Steam. \
-                     Then reopen this app."
-                }
-                InstallLayout::ContentGgpk => {
-                    "Patched, but the backup is missing. Run PackCheck.exe in the game folder. \
-                     Then start the launcher and let it finish. \
-                     Close the launcher and the game, then reopen this app."
-                }
-            }
-            .into(),
+            format!("Patched, but the backup is missing. {}", repair_steps(status.install_layout)).into(),
             palette::ERROR,
         )),
         PatchState::OtherInstallBackup => Some((
@@ -212,18 +201,7 @@ fn install_warning(status: &AppStatus) -> Option<(Cow<'static, str>, egui::Color
             palette::WARNING,
         )),
         PatchState::ForeignEdit => Some((
-            match status.install_layout {
-                InstallLayout::LooseBundles => {
-                    "Another tool changed the game files. Verify the game files in Steam. \
-                     Then reopen this app."
-                }
-                InstallLayout::ContentGgpk => {
-                    "Another tool changed the game files. Run PackCheck.exe in the game folder. \
-                     Then start the launcher and let it finish. \
-                     Close the launcher and the game, then reopen this app."
-                }
-            }
-            .into(),
+            format!("Another tool changed the game files. {}", repair_steps(status.install_layout)).into(),
             palette::WARNING,
         )),
     }

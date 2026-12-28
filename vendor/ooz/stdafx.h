@@ -33,7 +33,12 @@ static inline uint32_t _rotl(uint32_t x, int n) {
 }
 #endif
 
+#if defined(__aarch64__) || defined(__arm64__)
+#include "sse2neon.h"
+#else
 #include <xmmintrin.h>
+#include <emmintrin.h>
+#endif
 #endif
 
 #pragma warning (disable: 4244)

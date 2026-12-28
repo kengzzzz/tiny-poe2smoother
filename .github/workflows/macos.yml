@@ -1,0 +1,54 @@
+name: macOS ARM64
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      image:
+        description: Apple Silicon runner image
+        type: choice
+        default: macos-26
+        options:
+          - macos-26
+          - macos-15
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ${{ inputs.image == 'macos-15' && 'macos-15' || 'macos-26' }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install pinned Rust
+        run: |
+          test "$(uname -m)" = arm64
+          rustup toolchain install 1.99.1 --profile minimal --component clippy,rustfmt
+      - name: Test and build
+        run: ./macos/build_app.sh
+      - name: Verify packaged app
+        run: |
+          cd build
+          app="Tiny PoE2 Smoother.app"
+          lipo "$app/Contents/MacOS/tiny-poe2smoother" -verify_arch arm64
+          ditto -c -k --keepParent "$app" macos-arm64.zip
+          ditto -x -k macos-arm64.zip verify
+          codesign --verify --strict "verify/$app"
+          for notice in Project-MIT.txt Fonts-OFL.txt ooz-GPL-3.0.txt ooz-ATTRIBUTION.txt sse2neon-MIT.txt sse2neon-ATTRIBUTION.txt; do
+            test -s "verify/$app/Contents/Resources/Licenses/$notice"
+          done
+          git -C .. archive --format=zip --prefix=source/ HEAD > source.zip
+          shasum -a 256 macos-arm64.zip source.zip > SHA256SUMS
+          shasum -a 256 -c SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        if: github.event_name != 'pull_request'
+        with:
+          name: tiny-poe2smoother-arm64-${{ github.sha }}
+          retention-days: 14
+          path: |
+            build/macos-arm64.zip
+            build/source.zip
+            build/SHA256SUMS

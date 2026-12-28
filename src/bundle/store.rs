@@ -1820,11 +1820,18 @@ pub(crate) mod tests {
             "index-cache-0123.bin",
             "unrelated.bin",
         ];
-        // Same file as a legacy name on case-insensitive filesystems.
-        if !cfg!(windows) {
+        // Probe the actual volume: both macOS and Windows can use a
+        // case-insensitive filesystem, where these names refer to the same file.
+        for name in legacy {
+            fs::write(cache_dir.join(name), b"keep-or-remove").unwrap();
+        }
+        if !cache_dir.join("index-cache-0123456789ABCDEf.bin").exists() {
             preserved.push("index-cache-0123456789ABCDEf.bin");
         }
-        for name in legacy.into_iter().chain(preserved.iter().copied()) {
+        // An uppercase-only name with a distinct stem must be preserved
+        // even on a case-insensitive volume.
+        preserved.push("index-cache-ABCDEF0123456789.bin");
+        for name in &preserved {
             fs::write(cache_dir.join(name), b"keep-or-remove").unwrap();
         }
         let cache_like_dir = cache_dir.join("index-cache-fedcba9876543210.bin");

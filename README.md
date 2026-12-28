@@ -23,6 +23,13 @@ paru -S tiny-poe2smoother-bin
 
 </details>
 
+<details>
+<summary>macOS on Apple Silicon (experimental)</summary>
+
+For the native standalone client, follow the [macOS build and installation guide](macos/README.md). The build script creates `build/Tiny PoE2 Smoother.app`. If detection fails, choose **Change** and select `~/Library/Application Support/Path of Exile 2`, the folder containing `Content.ggpk`.
+
+</details>
+
 ## Use it
 
 1. Close Path of Exile 2.
@@ -53,7 +60,7 @@ Start from the Clarity, Balanced, or Performance preset, or pick settings yourse
 <summary>If something goes wrong</summary>
 
 1. Click **Restore**.
-2. If the game still has problems, verify the game files in Steam, or on the standalone client run `PackCheck.exe` in the game folder, then start the launcher and let it finish.
+2. If the game still has problems, verify the game files in Steam, or on the standalone client run `PackCheck.exe` in the game folder (on native macOS, use [PackCheck](macos/README.md#repair)), then start the launcher and let it finish.
 3. If it still doesn't work, [open an issue](https://github.com/kengzzzz/tiny-poe2smoother/issues/new/choose).
 
 The backup lives in `tiny-poe2smoother/poe2.bak` under your local app data folder.
@@ -78,3 +85,5 @@ Bug reports and feature requests are welcome. [Open an issue](https://github.com
 ## Credits
 
 The GUI embeds the [Inter](https://github.com/rsms/inter) typeface and one icon from [Noto Emoji](https://github.com/googlefonts/noto-emoji), both under the [SIL Open Font License 1.1](assets/fonts/OFL.txt). Oodle-compatible compression and decompression comes from [Powzix's ooz](https://github.com/powzix/ooz) (GPL-3). See [vendor/ooz/ATTRIBUTION](vendor/ooz/ATTRIBUTION).
+
+On Apple Silicon, ooz uses [sse2neon](vendor/sse2neon/ATTRIBUTION) under the [MIT license](vendor/sse2neon/LICENSE).

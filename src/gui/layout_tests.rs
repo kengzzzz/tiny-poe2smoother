@@ -517,8 +517,7 @@ fn a_damaged_patch_offers_restore_and_apply() {
     footer.get_by_label("Patch damaged");
     let steps = repair_steps(InstallLayout::ContentGgpk);
     let banner = format!(
-        "Part of the patch is missing. Click Restore. If Restore fails, r{}",
-        &steps[1..]
+        "Part of the patch is missing. Click Restore. If that fails, follow these steps. {steps}"
     );
     footer.get(by().label(&banner).role(Role::Label));
     assert!(!footer.get_by_label("Apply").accesskit_node().is_disabled());

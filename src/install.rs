@@ -109,7 +109,19 @@ pub fn is_game_running(game_dir: Option<&Path>) -> bool {
     // Under Wine the exe is Wine's loader, so the game's path comes from the first argument.
     #[cfg(not(windows))]
     let kind = kind.with_cmd(UpdateKind::Always);
+    #[cfg(target_os = "macos")]
+    let kind = kind.with_exe(UpdateKind::Always);
     let system = System::new_with_specifics(RefreshKind::nothing().with_processes(kind));
+    // On macOS a restricted process table is not proof the game is closed.
+    #[cfg(target_os = "macos")]
+    if sysinfo::get_current_pid()
+        .ok()
+        .and_then(|pid| system.process(pid))
+        .is_none()
+    {
+        tracing::warn!("could not inspect macOS process table; refusing to modify game data");
+        return true;
+    }
     let game = game_dir.and_then(GameFolder::read);
     // The app and its launchers match when it sits in the game folder.
     let mut ours = HashSet::new();
@@ -127,6 +139,19 @@ pub fn is_game_running(game_dir: Option<&Path>) -> bool {
         if is_steam_launch(process.cmd()) {
             return true;
         }
+        #[cfg(target_os = "macos")]
+        {
+            // Native launcher/game and PackCheck may live outside the GGPK directory.
+            // Check the OS name, exe and argv, including Wine clients if present.
+            if macos_client_program(process.name())
+                || process
+                    .exe()
+                    .is_some_and(|p| macos_client_program(p.as_os_str()))
+                || macos_client_in_args(process.cmd())
+            {
+                return true;
+            }
+        }
         #[cfg(windows)]
         let (program, location) = (process.name(), process.exe());
         #[cfg(not(windows))]
@@ -139,6 +164,27 @@ pub fn is_game_running(game_dir: Option<&Path>) -> bool {
         };
         runs_game_program(*pid, program, location, game.as_ref())
     })
+}
+
+// Wine may pass the Windows client as an argument. An editor can pass the
+// game directory with the same basename as the native executable.
+#[cfg(target_os = "macos")]
+fn macos_client_in_args(args: &[OsString]) -> bool {
+    args.iter().any(|arg| {
+        let name = program_name(arg);
+        name == "packcheck.exe" || is_game_name(&name)
+    })
+}
+
+// Conservative on macOS: never write while the native client/repair tool or
+// any Windows Path of Exile process is visible, even in a different install.
+#[cfg(target_os = "macos")]
+fn macos_client_program(program: &OsStr) -> bool {
+    let name = program_name(program);
+    matches!(
+        name.as_str(),
+        "path of exile 2" | "packcheck" | "packcheck.exe"
+    ) || is_game_name(&name)
 }
 
 /// Steam on Linux runs the game under `reaper SteamLaunch AppId=2694490 -- ...`.
@@ -287,7 +333,7 @@ fn file_id(path: &Path) -> Option<FileId> {
 }
 
 /// Wine maps the program file, and `/proc/<pid>/root` resolves it in container mounts.
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
 fn running_file_id(pid: Pid, _location: Option<&Path>, name: &str) -> Option<FileId> {
     let maps = std::fs::read_to_string(format!("/proc/{pid}/maps")).ok()?;
     let path = maps
@@ -298,7 +344,7 @@ fn running_file_id(pid: Pid, _location: Option<&Path>, name: &str) -> Option<Fil
 }
 
 /// Five fields come before the path, and the path may contain spaces.
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
 fn mapped_path(line: &str) -> Option<&str> {
     let mut rest = line;
     for _ in 0..5 {
@@ -310,12 +356,57 @@ fn mapped_path(line: &str) -> Option<&str> {
     path.starts_with('/').then_some(path)
 }
 
+// Darwin has no /proc/<pid>/maps. Absolute Unix paths can still be
+// identified by inode; Windows paths fall back to folder-tail comparison.
+#[cfg(all(not(windows), not(target_os = "linux")))]
+fn running_file_id(_pid: Pid, location: Option<&Path>, _name: &str) -> Option<FileId> {
+    location.filter(|path| path.is_absolute()).and_then(file_id)
+}
+
+#[cfg(target_os = "macos")]
+fn macos_native_candidates(home: &Path) -> Vec<PathBuf> {
+    vec![home.join("Library/Application Support/Path of Exile 2")]
+}
+
+#[cfg(target_os = "macos")]
+fn macos_wine_prefixes(home: &Path) -> Vec<PathBuf> {
+    let mut prefixes = vec![home.join(".wine")];
+    if let Some(prefix) = std::env::var_os("WINEPREFIX") {
+        prefixes.push(PathBuf::from(prefix));
+    }
+    for root in [
+        "Library/Application Support/CrossOver/Bottles",
+        "Library/Containers/com.isaacmarovitz.Whisky/Bottles",
+        "Library/Containers/com.isaacmarovitz.Whisky/Data/Library/Application Support/Whisky/Bottles",
+        "Library/Application Support/Whisky/Bottles",
+    ] {
+        if let Ok(entries) = std::fs::read_dir(home.join(root)) {
+            prefixes.extend(
+                entries
+                    .flatten()
+                    .map(|entry| entry.path())
+                    .filter(|p| p.join("drive_c").is_dir()),
+            );
+        }
+    }
+    prefixes
+}
+
 fn steam_candidates() -> Vec<PathBuf> {
     let mut out = Vec::new();
     if let Some(home) = dirs::home_dir() {
         out.push(home.join(".steam/steam"));
         out.push(home.join(".local/share/Steam"));
         out.push(home.join(".var/app/com.valvesoftware.Steam/.local/share/Steam"));
+        #[cfg(target_os = "macos")]
+        {
+            out.push(home.join("Library/Application Support/Steam"));
+            for prefix in macos_wine_prefixes(&home) {
+                for program_files in ["Program Files (x86)", "Program Files"] {
+                    out.push(prefix.join("drive_c").join(program_files).join("Steam"));
+                }
+            }
+        }
     }
     #[cfg(target_os = "windows")]
     {
@@ -399,6 +490,16 @@ fn standalone_candidates() -> Vec<PathBuf> {
         }
     }
 
+    #[cfg(target_os = "macos")]
+    if let Some(home) = dirs::home_dir() {
+        for path in macos_native_candidates(&home) {
+            push_unique(&mut out, &mut seen, path);
+        }
+        for prefix in macos_wine_prefixes(&home) {
+            push_wine_standalone_candidates(&mut out, &mut seen, &prefix);
+        }
+        push_mounted_windows_standalone_candidates(&mut out, &mut seen, Path::new("/Volumes"));
+    }
     #[cfg(not(target_os = "windows"))]
     {
         if let Some(prefix) = std::env::var_os("WINEPREFIX") {
@@ -1027,7 +1128,52 @@ mod tests {
         assert_eq!(folder_match(client, &prefix), Some(true));
     }
 
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_distinguishes_editor_paths_from_wine_clients() {
+        let cmd = |args: &[&str]| args.iter().map(OsString::from).collect::<Vec<_>>();
+        assert!(!macos_client_in_args(&cmd(&[
+            "editor",
+            "/Games/Path of Exile 2"
+        ])));
+        assert!(!macos_client_in_args(&cmd(&[
+            "editor",
+            "/Games/PackCheck",
+            "steam.exe"
+        ])));
+        assert!(macos_client_in_args(&cmd(&[
+            "wine",
+            r"C:\Games\PathOfExile.EXE"
+        ])));
+        assert!(macos_client_in_args(&cmd(&["wine", "PackCheck.exe"])));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_detects_native_standalone_and_processes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let candidates = macos_native_candidates(tmp.path());
+        let game = &candidates[0];
+        fs::create_dir_all(game).unwrap();
+        fs::write(game.join("Content.ggpk"), []).unwrap();
+        assert_eq!(
+            resolve_from_candidates(vec![], || candidates.clone()).unwrap(),
+            *game
+        );
+        for program in [
+            "Path of Exile 2",
+            "/Applications/Path of Exile 2.app/Contents/MacOS/Path of Exile 2",
+            "/Applications/Path of Exile 2.app/Contents/MacOS/PackCheck",
+            "PathOfExileSteam.exe",
+            r"C:\Program Files (x86)\Grinding Gear Games\Path of Exile 2\PathOfExile.exe",
+        ] {
+            assert!(macos_client_program(OsStr::new(program)), "{program}");
+        }
+        assert!(!macos_client_program(OsStr::new("tiny-poe2smoother")));
+        assert!(!macos_client_program(OsStr::new("steam.exe")));
+    }
+
+    #[cfg(target_os = "linux")]
     #[test]
     fn running_check_parses_mapped_paths() {
         let line = "7f00-7f10 r--p 00000000 00:2a 1234                       /games/Path of Exile 2/PathOfExile.exe";
@@ -1044,7 +1190,7 @@ mod tests {
         );
     }
 
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
     #[test]
     fn running_check_finds_the_mapped_program_of_a_process() {
         let exe = std::env::current_exe().unwrap();

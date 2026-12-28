@@ -16,8 +16,11 @@ use rayon::prelude::*;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
+#[cfg(not(target_os = "macos"))]
 const GGPK_REPAIR: &str = "Run PackCheck.exe in the game folder. Then start the launcher and let it finish. \
      Close the launcher and the game, then reopen this app.";
+#[cfg(target_os = "macos")]
+const GGPK_REPAIR: &str = "Run PackCheck from the native app's Contents/MacOS folder with the game and launcher closed (or use PackCheck.exe for a Wine installation). Then let the official launcher finish repairing the files and close it before reopening this app.";
 const PATCH_REMOVED: &str = "The old patch was removed before this error";
 const GEARS_VIDEO_MISSING: &str = "The loading video for Gears was not found.";
 const GEARS_STILL_SHOW: &str =
@@ -28,7 +31,14 @@ fn repair_hint(layout: InstallLayout) -> &'static str {
     match layout {
         InstallLayout::LooseBundles => "Verify the game files in Steam",
         InstallLayout::ContentGgpk => {
-            "Run PackCheck.exe in the game folder, then start the launcher and let it finish"
+            #[cfg(target_os = "macos")]
+            {
+                "Run the game's PackCheck tool and let the official launcher finish"
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                "Run PackCheck.exe in the game folder, then start the launcher and let it finish"
+            }
         }
     }
 }

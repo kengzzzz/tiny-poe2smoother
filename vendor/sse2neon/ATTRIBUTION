@@ -1,0 +1,5 @@
+sse2neon, upstream DLTcollab/sse2neon
+Version v1.8.0, commit 3cf69760cc6fdc45a5d70f0d42a8f079489f9867.
+https://github.com/DLTcollab/sse2neon
+Unmodified sse2neon.h and LICENSE, used to translate the ooz SSE intrinsics
+to ARM NEON for Apple Silicon. The upstream license text is included.

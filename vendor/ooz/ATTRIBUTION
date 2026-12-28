@@ -2,7 +2,7 @@ ooz — open-source Oodle-compatible compression/decompression
 ==============================================================
 
 Origin: Copyright (C) 2016, Powzix (https://github.com/powzix/ooz)
-License: GNU General Public License v3 (see the header of kraken.cpp)
+License: GNU General Public License v3 or later (see COPYING and the header of kraken.cpp)
 
 These sources are the subset of ooz that the poe_bundle crate v0.1.5
 (https://crates.io/crates/poe_bundle) vendored and built as `libooz`
@@ -25,3 +25,7 @@ marked with "tiny-poe2smoother" comments.
 Note: this code was already statically linked into release binaries of
 this project via the poe_bundle crate; vendoring it here only makes the
 provenance visible in-repo.
+
+macOS port: stdafx.h selects sse2neon for AArch64; build.rs selects
+Apple libc++, disables LLVM auto-vectorization on macOS, and uses -O0
+on macOS arm64 because an actual GGPK index diverged at -O2.

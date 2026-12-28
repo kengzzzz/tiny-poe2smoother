@@ -12,6 +12,8 @@ fn main() {
         println!("cargo:rustc-link-arg=-static-libstdc++");
         println!("cargo:rustc-link-arg=-static-libgcc");
         embed_windows_icon();
+    } else if target_os == "macos" {
+        println!("cargo:rustc-link-lib=dylib=c++");
     } else if target_env != "msvc" {
         println!("cargo:rustc-link-lib=dylib=stdc++");
     }
@@ -19,6 +21,7 @@ fn main() {
 
 fn build_ooz() {
     println!("cargo:rerun-if-changed=vendor/ooz");
+    println!("cargo:rerun-if-changed=vendor/sse2neon");
     println!("cargo:rerun-if-env-changed=OOZ_LTO");
     let mut build = cc::Build::new();
     build
@@ -29,10 +32,30 @@ fn build_ooz() {
         // OOZ_BUILD_DLL must carry a value: kraken.cpp guards main() with `#if !OOZ_BUILD_DLL`.
         .define("OOZ_BUILD_DLL", "1")
         .define("NDEBUG", None)
-        // Always optimize: dev and test decoding is far slower at OPT_LEVEL=0.
+        // Optimize by default, except for the ARM64 workaround below.
         .opt_level(2)
         .debug(true)
         .include("vendor/ooz");
+    let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
+    let target_arch = std::env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_default();
+    if target_arch == "aarch64" {
+        build.include("vendor/sse2neon");
+        // Clang 21 and 22 decode Leviathan wrong on ARM64 at -O1 and -O2. -O0 matches x86_64.
+        build.opt_level(0);
+    }
+    if target_os == "macos" {
+        // The decoder has overlapping match copies; see the LLVM warning below.
+        build.flag_if_supported("-fno-slp-vectorize");
+        build.flag_if_supported("-fno-vectorize");
+        build.flag_if_supported("-fno-strict-aliasing");
+        assert!(
+            matches!(
+                std::env::var("OOZ_LTO").as_deref(),
+                Ok("none" | "") | Err(_)
+            ),
+            "OOZ LTO is not supported for this macOS port"
+        );
+    }
     // Opt-in LTO (OOZ_LTO). Needs CXX=clang++, clang + lld linking, and AR=llvm-ar.
     //
     // WARNING: clang/LLVM miscompiles Leviathan_ProcessLz at -O2 (SLP fuses an overlapping
