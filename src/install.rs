@@ -147,7 +147,7 @@ pub fn is_game_running(game_dir: Option<&Path>) -> bool {
                 || process
                     .exe()
                     .is_some_and(|p| macos_client_program(p.as_os_str()))
-                || process.cmd().iter().any(|arg| macos_client_program(arg))
+                || macos_client_in_args(process.cmd())
             {
                 return true;
             }
@@ -163,6 +163,16 @@ pub fn is_game_running(game_dir: Option<&Path>) -> bool {
             return false;
         };
         runs_game_program(*pid, program, location, game.as_ref())
+    })
+}
+
+// Wine may pass the Windows client as an argument. An editor can pass the
+// game directory with the same basename as the native executable.
+#[cfg(target_os = "macos")]
+fn macos_client_in_args(args: &[OsString]) -> bool {
+    args.iter().any(|arg| {
+        let name = program_name(arg);
+        name == "packcheck.exe" || is_game_name(&name)
     })
 }
 
@@ -1116,6 +1126,26 @@ mod tests {
         )];
         let client = r"C:\Program Files (x86)\Grinding Gear Games\Path of Exile 2\Client.exe";
         assert_eq!(folder_match(client, &prefix), Some(true));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_distinguishes_editor_paths_from_wine_clients() {
+        let cmd = |args: &[&str]| args.iter().map(OsString::from).collect::<Vec<_>>();
+        assert!(!macos_client_in_args(&cmd(&[
+            "editor",
+            "/Games/Path of Exile 2"
+        ])));
+        assert!(!macos_client_in_args(&cmd(&[
+            "editor",
+            "/Games/PackCheck",
+            "steam.exe"
+        ])));
+        assert!(macos_client_in_args(&cmd(&[
+            "wine",
+            r"C:\Games\PathOfExile.EXE"
+        ])));
+        assert!(macos_client_in_args(&cmd(&["wine", "PackCheck.exe"])));
     }
 
     #[cfg(target_os = "macos")]

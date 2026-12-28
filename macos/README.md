@@ -31,7 +31,7 @@ The standalone client was tested manually on Apple Silicon. Launch and Apply wer
 
 Apple Clang 21 produced divergent index bytes with ARM64 ooz at `-O2`. Keep the ARM64 codec at `-O0` with vectorization, strict aliasing and LTO disabled. This workaround applies to the C++ codec. Rust still uses its release profile.
 
-`cargo test --locked decode_x86_mermaid_repeated_pattern` checks a fixed synthetic block generated on x86_64 against known output. It requires no game data. This small fixture does not reproduce every optimization issue seen in real bundles.
+`cargo test --locked --lib decode_x86_` checks fixed Mermaid and Leviathan blocks against known output without game data. The Leviathan case catches an ARM64 Clang optimization bug that the Mermaid case misses.
 
 After compiler or codec changes, install Rosetta and Python 3, close the game and launcher, and run
 

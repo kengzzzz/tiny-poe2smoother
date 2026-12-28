@@ -32,7 +32,7 @@ fn build_ooz() {
         // OOZ_BUILD_DLL must carry a value: kraken.cpp guards main() with `#if !OOZ_BUILD_DLL`.
         .define("OOZ_BUILD_DLL", "1")
         .define("NDEBUG", None)
-        // Optimize by default, except for the ARM64 macOS workaround below.
+        // Optimize by default, except for the ARM64 workaround below.
         .opt_level(2)
         .debug(true)
         .include("vendor/ooz");
@@ -40,14 +40,10 @@ fn build_ooz() {
     let target_arch = std::env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_default();
     if target_arch == "aarch64" {
         build.include("vendor/sse2neon");
+        // Clang 21 and 22 decode Leviathan wrong on ARM64 at -O1 and -O2. -O0 matches x86_64.
+        build.opt_level(0);
     }
     if target_os == "macos" {
-        // Apple Clang 21 ARM64 -O2 produced different bytes on a real GGPK index.
-        // -O0 matched both x86_64 -O0 and -O2 on the same index and bundle samples.
-        // Keep this conservative setting until the upstream decoder is fixed.
-        if target_arch == "aarch64" {
-            build.opt_level(0);
-        }
         // The decoder has overlapping match copies; see the LLVM warning below.
         build.flag_if_supported("-fno-slp-vectorize");
         build.flag_if_supported("-fno-vectorize");

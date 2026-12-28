@@ -1,9 +1,9 @@
 name: macOS ARM64
 on:
   push:
-    branches: [main, macos-arm64]
+    branches: [main]
   pull_request:
-    branches: [main, macos-arm64]
+    branches: [main]
   workflow_dispatch:
     inputs:
       image:
@@ -33,7 +33,7 @@ jobs:
         run: |
           cd build
           app="Tiny PoE2 Smoother.app"
-          lipo -verify_arch arm64 "$app/Contents/MacOS/tiny-poe2smoother"
+          lipo "$app/Contents/MacOS/tiny-poe2smoother" -verify_arch arm64
           ditto -c -k --keepParent "$app" macos-arm64.zip
           ditto -x -k macos-arm64.zip verify
           codesign --verify --strict "verify/$app"

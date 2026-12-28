@@ -370,6 +370,20 @@ mod tests {
         assert_eq!(&scratch[..expected.len()], expected.as_slice());
     }
 
+    // Clang 21 and 22 decode this Leviathan block wrong on ARM64 at -O1 and -O2.
+    #[test]
+    fn decode_x86_leviathan_repeated_pattern() {
+        let compressed: &[u8] = &[
+            140, 12, 0, 0, 44, 136, 0, 42, 97, 98, 99, 97, 98, 99, 97, 88, 0, 0, 1, 5, 0, 0, 2, 2,
+            255, 0, 0, 13, 89, 90, 49, 50, 51, 99, 97, 88, 89, 90, 49, 50, 51, 0, 0, 1, 255, 0, 6,
+            121, 24, 64,
+        ];
+        let expected = b"abcabcaXYZ123".repeat(4096);
+        let mut scratch = vec![0u8; expected.len() + OOZ_SAFE_SPACE];
+        decompress_chunk_into(compressed, scratch.as_mut_ptr(), expected.len()).unwrap();
+        assert_eq!(&scratch[..expected.len()], expected.as_slice());
+    }
+
     #[test]
     fn uncompressed_bundle_round_trip() {
         let data = b"hello poe2".repeat(100_000);
